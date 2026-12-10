@@ -56,12 +56,23 @@ namespace mclo
 		template <typename KeyExtractor, typename It>
 		using extracted_key_t = std::decay_t<std::indirect_result_t<KeyExtractor, It>>;
 
+		template <typename It, typename OutIt, typename KeyExtractor>
+		concept counting_sortable = std::random_access_iterator<It> && std::random_access_iterator<OutIt>
+			&& std::output_iterator<OutIt, std::iter_value_t<It>> && std::indirectly_unary_invocable<KeyExtractor, It>
+			&& requires( It source, OutIt destination ) { *destination = std::move( *source ); };
+
+		template <typename It, typename OutIt, typename KeyExtractor>
+		concept radix_sortable =
+			counting_sortable<It, OutIt, KeyExtractor> && counting_sortable<OutIt, It, KeyExtractor>
+			&& std::same_as<std::iter_value_t<It>, std::iter_value_t<OutIt>>;
+
 		template <
 			std::unsigned_integral CountT,
-			std::random_access_iterator It,
-			std::sentinel_for<It> Sentinel,
-			std::output_iterator<std::iter_value_t<It>> OutIt,
-			std::indirectly_unary_invocable<It> KeyExtractor = std::identity>
+			typename It,
+			std::sized_sentinel_for<It> Sentinel,
+			typename OutIt,
+			typename KeyExtractor = std::identity>
+			requires counting_sortable<It, OutIt, KeyExtractor>
 		void counting_sort_bool_impl( It first, Sentinel last, OutIt out, KeyExtractor key_extractor = {} )
 		{
 			CountT num_false{ 0 };
@@ -89,10 +100,11 @@ namespace mclo
 
 		template <
 			std::unsigned_integral CountT,
-			std::random_access_iterator It,
-			std::sentinel_for<It> Sentinel,
-			std::output_iterator<std::iter_value_t<It>> OutIt,
-			std::indirectly_unary_invocable<It> KeyExtractor = std::identity>
+			typename It,
+			std::sized_sentinel_for<It> Sentinel,
+			typename OutIt,
+			typename KeyExtractor = std::identity>
+			requires counting_sortable<It, OutIt, KeyExtractor>
 		void counting_sort_impl( It first, Sentinel last, OutIt out, KeyExtractor key_extractor = {} )
 		{
 			std::array<CountT, 256> count{};
@@ -119,10 +131,11 @@ namespace mclo
 
 		template <
 			std::unsigned_integral CountT,
-			std::random_access_iterator It,
-			std::sentinel_for<It> Sentinel,
-			std::random_access_iterator OutIt,
-			std::indirectly_unary_invocable<It> KeyExtractor>
+			typename It,
+			std::sized_sentinel_for<It> Sentinel,
+			typename OutIt,
+			typename KeyExtractor>
+			requires radix_sortable<It, OutIt, KeyExtractor>
 		[[nodiscard]] radix_sort_result radix_sort_impl(
 			It first, Sentinel last, OutIt out, KeyExtractor key_extractor
 		)
@@ -202,8 +215,8 @@ namespace mclo
 	/// @note Profile before committing to this over a comparison sort. Performance relative
 	/// to std::sort improves with smaller element types and larger ranges.
 	/// @tparam It Random access iterator to the source range.
-	/// @tparam Sentinel Sentinel type for @p It.
-	/// @tparam OutIt Output iterator to the destination range.
+	/// @tparam Sentinel Sized sentinel type for @p It.
+	/// @tparam OutIt Random access output iterator to the destination range.
 	/// @tparam KeyExtractor Unary invocable that extracts a sortable key from each element.
 	/// @param first Iterator to the first element of the source range.
 	/// @param last Sentinel denoting the end of the source range.
@@ -211,11 +224,8 @@ namespace mclo
 	/// @param key_extractor Functor that extracts the sort key from each element.
 	/// @pre The destination range must be at least as large as the source range.
 	/// @pre The source and destination ranges must not overlap.
-	template <
-		std::random_access_iterator It,
-		std::sentinel_for<It> Sentinel,
-		std::output_iterator<std::iter_value_t<It>> OutIt,
-		std::indirectly_unary_invocable<It> KeyExtractor = std::identity>
+	template <typename It, std::sized_sentinel_for<It> Sentinel, typename OutIt, typename KeyExtractor = std::identity>
+		requires detail::counting_sortable<It, OutIt, KeyExtractor>
 	void counting_sort( It first, Sentinel last, OutIt out, KeyExtractor key_extractor = {} )
 	{
 		using key_type = detail::extracted_key_t<KeyExtractor, It>;
@@ -272,10 +282,10 @@ namespace mclo
 	/// @note Profile before committing to this over a comparison sort. Performance relative
 	/// to std::sort improves with smaller element types, smaller key types, and larger ranges.
 	/// The number of scatter passes scales linearly with the key size in bytes.
-	/// @tparam It Random access iterator to the source range.
-	/// @tparam Sentinel Sentinel type for @p It.
-	/// @tparam OutIt Random access iterator to the destination range.
-	/// @tparam KeyExtractor Unary invocable that extracts a sortable key from each element.
+	/// @tparam It Writable random access iterator to the source range.
+	/// @tparam Sentinel Sized sentinel type for @p It.
+	/// @tparam OutIt Writable random access iterator with the same value type as @p It.
+	/// @tparam KeyExtractor Unary invocable that extracts a sortable key from elements in either buffer.
 	/// @param first Iterator to the first element of the source range.
 	/// @param last Sentinel denoting the end of the source range.
 	/// @param out Iterator to the first element of the destination range.
@@ -285,11 +295,8 @@ namespace mclo
 	/// @pre The destination range must be at least as large as the source range.
 	/// @pre The source and destination ranges must not overlap.
 	/// @warning The source range is modified regardless of the returned result.
-	template <
-		std::random_access_iterator It,
-		std::sentinel_for<It> Sentinel,
-		std::random_access_iterator OutIt,
-		std::indirectly_unary_invocable<It> KeyExtractor = std::identity>
+	template <typename It, std::sized_sentinel_for<It> Sentinel, typename OutIt, typename KeyExtractor = std::identity>
+		requires detail::radix_sortable<It, OutIt, KeyExtractor>
 	[[nodiscard]] radix_sort_result radix_sort( It first, Sentinel last, OutIt out, KeyExtractor key_extractor = {} )
 	{
 		using key_type = detail::extracted_key_t<KeyExtractor, It>;
