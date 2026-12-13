@@ -1,7 +1,5 @@
 #pragma once
 
-#include <memory>
-
 #include "mclo/concepts/invocable_r.hpp"
 #include "mclo/concepts/specialization_of.hpp"
 #include "mclo/debug/assert.hpp"
@@ -11,8 +9,13 @@
 #include <atomic>
 #include <compare>
 #include <concepts>
+#include <cstddef>
+#include <functional>
+#include <initializer_list>
+#include <memory>
 #include <memory_resource>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -95,7 +98,12 @@ namespace mclo
 			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
 			if ( !other.valueless_after_move() )
 			{
-				if ( m_alloc == other.m_alloc )
+				if constexpr ( alloc_traits::is_always_equal::value )
+				{
+					m_ptr = other.m_ptr;
+					m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
+				}
+				else if ( m_alloc == other.m_alloc )
 				{
 					m_ptr = other.m_ptr;
 					m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
@@ -110,14 +118,15 @@ namespace mclo
 		/// @brief Move constructor. Leaves @p other in a valueless state.
 		/// @post @p other is valueless.
 		copy_on_write( copy_on_write&& other ) noexcept
-			: m_alloc( std::move( other.m_alloc ) )
-			, m_ptr( std::exchange( other.m_ptr, nullptr ) )
+			: m_ptr( std::exchange( other.m_ptr, nullptr ) )
+			, m_alloc( std::move( other.m_alloc ) )
 		{
 		}
 
 		/// @brief Allocator-extended move constructor.
 		/// @details Steals storage from @p other if allocators are equal. Otherwise, creates new storage
-		/// using @p alloc and moves the contained value. Leaves @p other in a valueless state.
+		/// using @p alloc and moves the contained value if uniquely owned (or copies if shared). Leaves @p other in
+		/// a valueless state.
 		/// @param alloc The allocator to use.
 		/// @param other The instance to move from.
 		/// @post @p other is valueless.
@@ -126,21 +135,27 @@ namespace mclo
 		)
 			: m_alloc( alloc )
 		{
-			using std::swap;
 			if constexpr ( alloc_traits::is_always_equal::value )
 			{
-				swap( m_ptr, other.m_ptr );
+				m_ptr = std::exchange( other.m_ptr, nullptr );
 			}
 			else
 			{
 				static_assert( sizeof( T ) != 0, "T must be complete" );
 				if ( m_alloc == other.m_alloc )
 				{
-					swap( m_ptr, other.m_ptr );
+					m_ptr = std::exchange( other.m_ptr, nullptr );
 				}
 				else if ( !other.valueless_after_move() )
 				{
-					m_ptr = create( m_alloc, std::move( *other ) );
+					if ( other.m_ptr->m_counter.load( std::memory_order_acquire ) == 1 )
+					{
+						m_ptr = create( m_alloc, std::move( other.m_ptr->m_value ) );
+					}
+					else
+					{
+						m_ptr = create( m_alloc, std::as_const( other.m_ptr->m_value ) );
+					}
 					other.destroy();
 				}
 			}
@@ -231,10 +246,9 @@ namespace mclo
 		/// a deep copy of the contained value.
 		copy_on_write& operator=( const copy_on_write& other )
 		{
-			static_assert( std::is_copy_assignable_v<T>, "T must be copy assignable" );
 			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
 
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
@@ -244,11 +258,23 @@ namespace mclo
 			{
 				destroy();
 			}
-			else if ( update_alloc || m_alloc == other.m_alloc )
+			else if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
 			{
-				other.m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
-				destroy();
-				m_ptr = other.m_ptr;
+				if ( m_ptr != other.m_ptr )
+				{
+					other.m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
+					destroy();
+					m_ptr = other.m_ptr;
+				}
+			}
+			else if ( m_alloc == other.m_alloc )
+			{
+				if ( m_ptr != other.m_ptr )
+				{
+					other.m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
+					destroy();
+					m_ptr = other.m_ptr;
+				}
 			}
 			else
 			{
@@ -257,7 +283,7 @@ namespace mclo
 				m_ptr = tmp;
 			}
 
-			if ( update_alloc )
+			if constexpr ( update_alloc )
 			{
 				m_alloc = other.m_alloc;
 			}
@@ -267,41 +293,51 @@ namespace mclo
 
 		/// @brief Move assignment operator. Steals storage from @p other if allocators are compatible.
 		/// @details If @p other is valueless, this instance becomes valueless. If allocators are equal
-		/// (or propagated), steals the pointer. Otherwise, creates new storage by moving the value
-		/// and leaves @p other valueless.
+		/// (or propagated), steals the pointer. Otherwise, creates new storage by moving the value if uniquely owned
+		/// (or copying if shared) and leaves @p other valueless.
 		/// @post @p other is valueless.
 		copy_on_write& operator=( copy_on_write&& other ) noexcept(
 			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
 		)
 		{
-			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
+			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
+			if constexpr ( !update_alloc && !alloc_traits::is_always_equal::value )
+			{
+				static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
+			}
 
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
 
-			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
 			if ( other.valueless_after_move() )
 			{
 				destroy();
 			}
-			else if ( update_alloc || m_alloc == other.m_alloc )
+			else if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
+			{
+				destroy();
+				m_ptr = std::exchange( other.m_ptr, nullptr );
+			}
+			else if ( m_alloc == other.m_alloc )
 			{
 				destroy();
 				m_ptr = std::exchange( other.m_ptr, nullptr );
 			}
 			else
 			{
-				storage* tmp = create( m_alloc, std::move( *other ) );
+				storage* tmp = other.m_ptr->m_counter.load( std::memory_order_acquire ) == 1
+					? create( m_alloc, std::move( other.m_ptr->m_value ) )
+					: create( m_alloc, std::as_const( other.m_ptr->m_value ) );
 				destroy();
 				other.destroy();
 				m_ptr = tmp;
 			}
 
-			if ( update_alloc )
+			if constexpr ( update_alloc )
 			{
-				m_alloc = other.m_alloc;
+				m_alloc = std::move( other.m_alloc );
 			}
 
 			return *this;
@@ -406,7 +442,7 @@ namespace mclo
 				m_ptr = tmp;
 			}
 
-			std::forward<Func>( func )( m_ptr->m_value );
+			std::invoke( std::forward<Func>( func ), m_ptr->m_value );
 		}
 
 		/// @brief Mutates the contained value with separate paths for shared and unique storage.
@@ -430,14 +466,15 @@ namespace mclo
 
 			if ( m_ptr->m_counter.load( std::memory_order_acquire ) > 1 )
 			{
-				storage* tmp =
-					create( m_alloc, std::forward<Transform>( transform )( std::as_const( m_ptr->m_value ) ) );
+				storage* tmp = create(
+					m_alloc, std::invoke( std::forward<Transform>( transform ), std::as_const( m_ptr->m_value ) )
+				);
 				destroy();
 				m_ptr = tmp;
 			}
 			else
 			{
-				std::forward<Func>( func )( m_ptr->m_value );
+				std::invoke( std::forward<Func>( func ), m_ptr->m_value );
 			}
 		}
 
@@ -452,103 +489,19 @@ namespace mclo
 			if constexpr ( alloc_traits::propagate_on_container_swap::value )
 			{
 				swap( m_alloc, other.m_alloc );
-				swap( m_ptr, other.m_ptr );
 			}
-			else
+			else if constexpr ( !alloc_traits::is_always_equal::value )
 			{
-				if ( m_alloc == other.m_alloc )
-				{
-					swap( m_ptr, other.m_ptr );
-				}
-				else
-				{
-					MCLO_UNREACHABLE( "Cannot swap copy_on_writes with different allocators" );
-				}
+				MCLO_DEBUG_ASSERT( m_alloc == other.m_alloc, "Cannot swap copy_on_writes with different allocators" );
 			}
+
+			swap( m_ptr, other.m_ptr );
 		}
 
 		/// @brief Swaps two @c copy_on_write instances.
 		friend void swap( copy_on_write& lhs, copy_on_write& rhs ) noexcept( noexcept( lhs.swap( rhs ) ) )
 		{
 			lhs.swap( rhs );
-		}
-
-		template <class U, class AA>
-		[[nodiscard]] friend bool operator==( const copy_on_write& lhs, const copy_on_write<U, AA>& rhs ) noexcept(
-			noexcept( *lhs == *rhs )
-		)
-		{
-			if ( lhs.valueless_after_move() )
-			{
-				return rhs.valueless_after_move();
-			}
-			else if ( rhs.valueless_after_move() )
-			{
-				return false;
-			}
-
-			// Early out if identical storage of same type and allocator
-			if constexpr ( std::is_same_v<T, U> && std::is_same_v<Allocator, AA> )
-			{
-				if ( lhs.identical_to( rhs ) )
-				{
-					return true;
-				}
-			}
-
-			return *lhs == *rhs;
-		}
-
-		template <class U, class AA>
-		[[nodiscard]] friend auto operator<=>( const copy_on_write& lhs, const copy_on_write<U, AA>& rhs ) noexcept(
-			noexcept( *lhs <=> *rhs )
-		) -> mclo::synth_three_way_result<T, U>
-		{
-			if ( lhs.valueless_after_move() || rhs.valueless_after_move() )
-			{
-				return !lhs.valueless_after_move() <=> !rhs.valueless_after_move();
-			}
-
-			// Early out if identical storage of same type and allocator
-			if constexpr ( std::is_same_v<T, U> && std::is_same_v<Allocator, AA> )
-			{
-				if ( lhs.identical_to( rhs ) )
-				{
-					return std::strong_ordering::equal;
-				}
-			}
-
-			return mclo::synth_three_way{}( *lhs, *rhs );
-		}
-
-		template <class U>
-		[[nodiscard]] friend bool operator==( const copy_on_write& lhs, const U& rhs ) noexcept(
-			noexcept( *lhs == rhs )
-		)
-		{
-			if ( lhs.valueless_after_move() )
-			{
-				return false;
-			}
-			else
-			{
-				return *lhs == rhs;
-			}
-		}
-
-		template <class U>
-		[[nodiscard]] friend auto operator<=>( const copy_on_write& lhs, const U& rhs ) noexcept(
-			noexcept( *lhs <=> rhs )
-		) -> mclo::synth_three_way_result<T, U>
-		{
-			if ( lhs.valueless_after_move() )
-			{
-				return std::strong_ordering::less;
-			}
-			else
-			{
-				return mclo::synth_three_way{}( *lhs, rhs );
-			}
 		}
 
 	private:
@@ -572,21 +525,19 @@ namespace mclo
 
 		void destroy() noexcept
 		{
-			if ( m_ptr )
+			if ( storage* const ptr = std::exchange( m_ptr, nullptr ) )
 			{
-				const std::size_t old = m_ptr->m_counter.fetch_sub( 1, std::memory_order_release );
-				MCLO_DEBUG_ASSERT( old != 0, "Reference count underflow in copy_on_write" );
+				const long old = ptr->m_counter.fetch_sub( 1, std::memory_order_release );
+				MCLO_DEBUG_ASSERT( old > 0, "Reference count underflow in copy_on_write" );
 				if ( old == 1 ) // Was last reference
 				{
 					std::atomic_thread_fence( std::memory_order_acquire );
-					alloc_traits::destroy( m_alloc, std::addressof( m_ptr->m_value ) );
+					alloc_traits::destroy( m_alloc, std::addressof( ptr->m_value ) );
 
 					storage_alloc alloc( m_alloc );
-					storage_alloc_traits::destroy( alloc, m_ptr );
-					storage_alloc_traits::deallocate( alloc, m_ptr, 1 );
+					storage_alloc_traits::destroy( alloc, ptr );
+					storage_alloc_traits::deallocate( alloc, ptr, 1 );
 				}
-
-				m_ptr = nullptr;
 			}
 		}
 
@@ -622,6 +573,96 @@ namespace mclo
 		MCLO_NO_UNIQUE_ADDRESS allocator_type m_alloc;
 	};
 
+	namespace detail
+	{
+		template <typename T>
+		concept has_strong_three_way =
+			std::three_way_comparable<T> && std::same_as<std::compare_three_way_result_t<T>, std::strong_ordering>;
+	}
+
+	template <typename T, typename A, typename U, typename AA>
+		requires requires( const T& lhs, const U& rhs ) {
+			{ lhs == rhs } -> std::convertible_to<bool>;
+		}
+	[[nodiscard]] bool operator==( const copy_on_write<T, A>& lhs, const copy_on_write<U, AA>& rhs ) noexcept(
+		noexcept( static_cast<bool>( *lhs == *rhs ) )
+	)
+	{
+		if ( lhs.valueless_after_move() )
+		{
+			return rhs.valueless_after_move();
+		}
+		if ( rhs.valueless_after_move() )
+		{
+			return false;
+		}
+
+		// Early out if identical storage and equality is known reflexive (excludes floating-point NaN)
+		if constexpr ( std::same_as<T, U> && std::same_as<A, AA> && detail::has_strong_three_way<T> )
+		{
+			if ( lhs.identical_to( rhs ) )
+			{
+				return true;
+			}
+		}
+
+		return *lhs == *rhs;
+	}
+
+	template <typename T, typename A, typename U, typename AA>
+		requires requires( const T& a, const U& b ) { mclo::synth_three_way{}( a, b ); }
+	[[nodiscard]] auto operator<=>( const copy_on_write<T, A>& lhs, const copy_on_write<U, AA>& rhs ) noexcept(
+		noexcept( mclo::synth_three_way{}( *lhs, *rhs ) )
+	)
+	{
+		using result_type = mclo::synth_three_way_result<T, U>;
+		if ( lhs.valueless_after_move() || rhs.valueless_after_move() )
+		{
+			return static_cast<result_type>( !lhs.valueless_after_move() <=> !rhs.valueless_after_move() );
+		}
+
+		// Early out if identical storage and ordering is strong (excludes floating-point NaN)
+		if constexpr ( std::same_as<T, U> && std::same_as<A, AA> && std::same_as<result_type, std::strong_ordering> )
+		{
+			if ( lhs.identical_to( rhs ) )
+			{
+				return std::strong_ordering::equal;
+			}
+		}
+
+		return mclo::synth_three_way{}( *lhs, *rhs );
+	}
+
+	template <typename T, typename A, typename U>
+		requires( !mclo::specialization_of<U, mclo::copy_on_write> ) && requires( const T& lhs, const U& rhs ) {
+			{ lhs == rhs } -> std::convertible_to<bool>;
+		}
+	[[nodiscard]] bool operator==( const copy_on_write<T, A>& lhs, const U& rhs ) noexcept(
+		noexcept( static_cast<bool>( *lhs == rhs ) )
+	)
+	{
+		if ( lhs.valueless_after_move() )
+		{
+			return false;
+		}
+		return *lhs == rhs;
+	}
+
+	template <typename T, typename A, typename U>
+		requires( !mclo::specialization_of<U, mclo::copy_on_write> )
+		&& requires( const T& a, const U& b ) { mclo::synth_three_way{}( a, b ); }
+	[[nodiscard]] auto operator<=>( const copy_on_write<T, A>& lhs, const U& rhs ) noexcept(
+		noexcept( mclo::synth_three_way{}( *lhs, rhs ) )
+	)
+	{
+		using result_type = mclo::synth_three_way_result<T, U>;
+		if ( lhs.valueless_after_move() )
+		{
+			return static_cast<result_type>( std::strong_ordering::less );
+		}
+		return mclo::synth_three_way{}( *lhs, rhs );
+	}
+
 	/// @brief Deduction guide: deduces @c copy_on_write<T> from a value of type @p T.
 	template <typename T>
 	copy_on_write( T ) -> copy_on_write<T>;
@@ -642,10 +683,16 @@ namespace mclo
 /// @brief Hash specialization for @c mclo::copy_on_write.
 /// @details Delegates to the hash of the contained value. A valueless instance returns a fixed value.
 template <typename T, typename Allocator>
-	requires requires( T a ) { std::hash<T>{}( a ); }
+	requires std::is_default_constructible_v<std::hash<T>> && std::is_copy_constructible_v<std::hash<T>>
+	&& std::is_move_constructible_v<std::hash<T>> && std::is_copy_assignable_v<std::hash<T>>
+	&& std::is_move_assignable_v<std::hash<T>> && requires( const std::hash<T>& hasher, const T& value ) {
+		   { hasher( value ) } -> std::same_as<std::size_t>;
+	   }
 struct std::hash<mclo::copy_on_write<T, Allocator>>
 {
-	std::size_t operator()( const mclo::copy_on_write<T, Allocator>& value ) const noexcept
+	[[nodiscard]] std::size_t operator()( const mclo::copy_on_write<T, Allocator>& value ) const noexcept(
+		noexcept( std::hash<T>{}( *value ) )
+	)
 	{
 		if ( value.valueless_after_move() )
 		{

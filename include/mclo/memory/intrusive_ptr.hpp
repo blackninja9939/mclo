@@ -2,7 +2,12 @@
 
 #include "mclo/debug/assert.hpp"
 
+#include <compare>
 #include <concepts>
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <utility>
 
 namespace mclo
 {
@@ -31,17 +36,17 @@ namespace mclo
 		using element_type = T;
 
 		/// @brief Constructs an empty (null) intrusive pointer.
-		intrusive_ptr() noexcept = default;
+		constexpr intrusive_ptr() noexcept = default;
 
 		/// @brief Adopts @p ptr without incrementing its reference count, taking over an existing reference.
 		/// @param ptr The pointer to adopt.
-		intrusive_ptr( maintain_refs_t, T* const ptr ) noexcept
+		constexpr intrusive_ptr( maintain_refs_t, T* const ptr ) noexcept
 			: m_ptr( ptr )
 		{
 		}
 
 		/// @brief Constructs an empty (null) intrusive pointer.
-		intrusive_ptr( std::nullptr_t ) noexcept
+		constexpr intrusive_ptr( std::nullptr_t ) noexcept
 		{
 		}
 		/// @brief Resets to null, releasing the current reference if any.
@@ -80,16 +85,16 @@ namespace mclo
 		}
 
 		/// @brief Move constructor. Transfers ownership without touching the reference count, leaving @p other null.
-		intrusive_ptr( intrusive_ptr&& other ) noexcept
-			: m_ptr( other.detatch() )
+		constexpr intrusive_ptr( intrusive_ptr&& other ) noexcept
+			: m_ptr( other.detach() )
 		{
 		}
 		/// @brief Move assignment. Transfers ownership from @p other and releases the previous reference.
 		intrusive_ptr& operator=( intrusive_ptr&& other ) noexcept
 		{
-			if ( this != &other )
+			if ( this != std::addressof( other ) )
 			{
-				reset_maintain_refs( other.detatch() );
+				reset_maintain_refs( other.detach() );
 			}
 			return *this;
 		}
@@ -114,8 +119,8 @@ namespace mclo
 		/// @brief Converting move constructor from a pointer to a convertible type @p U.
 		template <typename U>
 			requires( std::convertible_to<U*, T*> )
-		intrusive_ptr( intrusive_ptr<U>&& other ) noexcept
-			: m_ptr( other.detatch() )
+		constexpr intrusive_ptr( intrusive_ptr<U>&& other ) noexcept
+			: m_ptr( other.detach() )
 		{
 		}
 		/// @brief Converting move assignment from a pointer to a convertible type @p U.
@@ -123,15 +128,12 @@ namespace mclo
 			requires( std::convertible_to<U*, T*> )
 		intrusive_ptr& operator=( intrusive_ptr<U>&& other ) noexcept
 		{
-			if ( this != &other )
-			{
-				reset_maintain_refs( other.detatch() );
-			}
+			reset_maintain_refs( other.detach() );
 			return *this;
 		}
 
 		/// @brief Destructor. Releases the held reference if any.
-		~intrusive_ptr()
+		constexpr ~intrusive_ptr()
 		{
 			if ( m_ptr )
 			{
@@ -140,27 +142,27 @@ namespace mclo
 		}
 
 		/// @brief Returns the raw stored pointer without affecting the reference count.
-		[[nodiscard]] T* get() const noexcept
+		[[nodiscard]] constexpr T* get() const noexcept
 		{
 			return m_ptr;
 		}
 
 		/// @brief Accesses members of the pointee.
-		[[nodiscard]] T* operator->() const noexcept
+		[[nodiscard]] constexpr T* operator->() const noexcept
 		{
 			return m_ptr;
 		}
 
 		/// @brief Dereferences the pointee.
 		/// @pre The pointer must be non-null.
-		[[nodiscard]] T& operator*() const noexcept
+		[[nodiscard]] constexpr T& operator*() const noexcept
 		{
 			MCLO_ASSUME( m_ptr, "Dereferencing null intrusive_ptr" );
 			return *m_ptr;
 		}
 
 		/// @brief Returns true if the pointer is non-null.
-		explicit operator bool() const noexcept
+		[[nodiscard]] constexpr explicit operator bool() const noexcept
 		{
 			return m_ptr != nullptr;
 		}
@@ -168,10 +170,9 @@ namespace mclo
 		/// @brief Releases the held reference and becomes null.
 		void reset() noexcept
 		{
-			if ( m_ptr )
+			if ( T* const old = std::exchange( m_ptr, nullptr ) )
 			{
-				intrusive_ptr_release_ref( m_ptr );
-				m_ptr = nullptr;
+				intrusive_ptr_release_ref( old );
 			}
 		}
 
@@ -192,80 +193,87 @@ namespace mclo
 				return;
 			}
 
-			if ( m_ptr )
+			// Acquire the new reference BEFORE releasing the old one so that if the old object owns
+			// the new pointer (or re-entrantly observes *this during destruction), ptr stays alive.
+			if ( ptr )
 			{
-				intrusive_ptr_release_ref( m_ptr );
+				intrusive_ptr_add_ref( ptr );
 			}
-			m_ptr = ptr;
-			add_ref();
+			if ( T* const old = std::exchange( m_ptr, ptr ) )
+			{
+				intrusive_ptr_release_ref( old );
+			}
 		}
 
 		/// @brief Adopts @p ptr without incrementing its count, releasing the previous reference.
-		/// @details Use to take over an existing reference (for example one returned by @ref detatch).
+		/// @details Use to take over an existing reference (for example one returned by @ref detach).
 		/// @param ptr The pointer whose reference to take over.
 		void reset_maintain_refs( T* ptr ) noexcept
 		{
 			// No early out as if ptr == m_ptr we still want to remove our current ref count
 			// before taking over ownership of its
-			if ( m_ptr )
+			if ( T* const old = std::exchange( m_ptr, ptr ) )
 			{
-				intrusive_ptr_release_ref( m_ptr );
+				intrusive_ptr_release_ref( old );
 			}
-			m_ptr = ptr;
 		}
 
 		/// @brief Releases ownership of the pointer without decrementing its count and becomes null.
 		/// @return The previously held pointer; the caller takes over its reference.
-		T* detatch() noexcept
+		[[nodiscard]] constexpr T* detach() noexcept
 		{
 			return std::exchange( m_ptr, nullptr );
 		}
 
 		/// @brief Swaps the held pointers with @p other.
-		void swap( intrusive_ptr& other ) noexcept
+		constexpr void swap( intrusive_ptr& other ) noexcept
 		{
 			std::swap( m_ptr, other.m_ptr );
 		}
 
 		/// @brief Swaps two intrusive pointers.
-		friend void swap( intrusive_ptr& lhs, intrusive_ptr& rhs ) noexcept
+		friend constexpr void swap( intrusive_ptr& lhs, intrusive_ptr& rhs ) noexcept
 		{
 			lhs.swap( rhs );
 		}
 
 		/// @brief Orders against another intrusive pointer by the underlying pointer value.
 		template <typename U>
-		auto operator<=>( const intrusive_ptr<U>& rhs ) const noexcept
+			requires std::three_way_comparable_with<T*, U*>
+		[[nodiscard]] constexpr auto operator<=>( const intrusive_ptr<U>& rhs ) const noexcept
 		{
 			return std::compare_three_way{}( m_ptr, rhs.m_ptr );
 		}
 		/// @brief Compares against another intrusive pointer for pointer equality.
 		template <typename U>
-		bool operator==( const intrusive_ptr<U>& rhs ) const noexcept
+			requires std::equality_comparable_with<T*, U*>
+		[[nodiscard]] constexpr bool operator==( const intrusive_ptr<U>& rhs ) const noexcept
 		{
 			return m_ptr == rhs.m_ptr;
 		}
 
 		/// @brief Orders against a raw pointer by pointer value.
 		template <typename U>
-		auto operator<=>( U* const rhs ) const noexcept
+			requires std::three_way_comparable_with<T*, U*>
+		[[nodiscard]] constexpr auto operator<=>( U* const rhs ) const noexcept
 		{
 			return std::compare_three_way{}( m_ptr, rhs );
 		}
 		/// @brief Compares against a raw pointer for equality.
 		template <typename U>
-		bool operator==( U* const rhs ) const noexcept
+			requires std::equality_comparable_with<T*, U*>
+		[[nodiscard]] constexpr bool operator==( U* const rhs ) const noexcept
 		{
 			return m_ptr == rhs;
 		}
 
 		/// @brief Orders against null.
-		auto operator<=>( std::nullptr_t ) const noexcept
+		[[nodiscard]] constexpr auto operator<=>( std::nullptr_t ) const noexcept
 		{
 			return std::compare_three_way{}( m_ptr, static_cast<T*>( nullptr ) );
 		}
 		/// @brief Returns true if the pointer is null.
-		bool operator==( std::nullptr_t ) const noexcept
+		[[nodiscard]] constexpr bool operator==( std::nullptr_t ) const noexcept
 		{
 			return !m_ptr;
 		}
@@ -281,4 +289,24 @@ namespace mclo
 
 		T* m_ptr = nullptr;
 	};
+
+	/// @brief Allocates and constructs a @p T owned by an @ref intrusive_ptr.
+	/// @tparam T The type to allocate and construct.
+	/// @tparam Args The constructor argument types.
+	/// @param args Arguments forwarded to the constructor of @p T.
+	/// @return An @ref intrusive_ptr owning the newly allocated object.
+	template <typename T, typename... Args>
+	[[nodiscard]] intrusive_ptr<T> make_intrusive( Args&&... args )
+	{
+		return intrusive_ptr<T>( new T( std::forward<Args>( args )... ) );
+	}
 }
+
+template <typename T>
+struct std::hash<mclo::intrusive_ptr<T>>
+{
+	[[nodiscard]] std::size_t operator()( const mclo::intrusive_ptr<T>& ptr ) const noexcept
+	{
+		return std::hash<T*>{}( ptr.get() );
+	}
+};

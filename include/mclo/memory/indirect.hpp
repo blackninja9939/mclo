@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <memory_resource>
 
 #ifdef __cpp_lib_indirect
 
@@ -19,8 +20,11 @@ namespace mclo
 
 #include <compare>
 #include <concepts>
-#include <memory_resource>
+#include <cstddef>
+#include <functional>
+#include <initializer_list>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -55,9 +59,10 @@ namespace mclo
 
 		explicit constexpr indirect()
 			requires( std::is_default_constructible_v<allocator_type> )
-			: indirect( std::allocator_arg, allocator_type{} )
+			: m_alloc()
 		{
 			static_assert( std::is_default_constructible_v<T>, "T must be default constructible" );
+			m_ptr = create( m_alloc );
 		}
 
 		explicit constexpr indirect( std::allocator_arg_t, const allocator_type& alloc )
@@ -68,11 +73,13 @@ namespace mclo
 		}
 
 		constexpr indirect( const indirect& other )
-			: indirect(
-				  std::allocator_arg, alloc_traits::select_on_container_copy_construction( other.m_alloc ), other
-			  )
+			: m_alloc( alloc_traits::select_on_container_copy_construction( other.m_alloc ) )
 		{
 			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
+			if ( !other.valueless_after_move() )
+			{
+				m_ptr = create( m_alloc, *other );
+			}
 		}
 
 		constexpr indirect( std::allocator_arg_t, const Allocator& alloc, const indirect& other )
@@ -81,13 +88,13 @@ namespace mclo
 			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
 			if ( !other.valueless_after_move() )
 			{
-				m_ptr = create( m_alloc, *other.m_ptr );
+				m_ptr = create( m_alloc, *other );
 			}
 		}
 
 		constexpr indirect( indirect&& other ) noexcept
-			: m_alloc( std::move( other.m_alloc ) )
-			, m_ptr( std::exchange( other.m_ptr, nullptr ) )
+			: m_ptr( std::exchange( other.m_ptr, nullptr ) )
+			, m_alloc( std::move( other.m_alloc ) )
 		{
 		}
 
@@ -96,21 +103,21 @@ namespace mclo
 		)
 			: m_alloc( alloc )
 		{
-			using std::swap;
 			if constexpr ( alloc_traits::is_always_equal::value )
 			{
-				swap( m_ptr, other.m_ptr );
+				m_ptr = std::exchange( other.m_ptr, nullptr );
 			}
 			else
 			{
 				static_assert( sizeof( T ) != 0, "T must be complete" );
+				static_assert( std::is_move_constructible_v<T>, "T must be move constructible" );
 				if ( m_alloc == other.m_alloc )
 				{
-					swap( m_ptr, other.m_ptr );
+					m_ptr = std::exchange( other.m_ptr, nullptr );
 				}
 				else if ( !other.valueless_after_move() )
 				{
-					m_ptr = create( m_alloc, std::move( *other.m_ptr ) );
+					m_ptr = create( m_alloc, *std::move( other ) );
 					other.destroy();
 				}
 			}
@@ -119,8 +126,9 @@ namespace mclo
 		template <typename U = T>
 		explicit constexpr indirect( U&& value )
 			requires( is_convertible_from<U> && std::is_default_constructible_v<allocator_type> )
-			: indirect( std::allocator_arg, allocator_type{}, std::forward<U>( value ) )
+			: m_alloc()
 		{
+			m_ptr = create( m_alloc, std::forward<U>( value ) );
 		}
 
 		template <typename U = T>
@@ -134,8 +142,9 @@ namespace mclo
 		template <typename... Us>
 			requires( std::is_constructible_v<T, Us...> && std::is_default_constructible_v<allocator_type> )
 		explicit constexpr indirect( std::in_place_t, Us&&... us )
-			: indirect( std::allocator_arg, allocator_type{}, std::in_place, std::forward<Us>( us )... )
+			: m_alloc()
 		{
+			m_ptr = create( m_alloc, std::forward<Us>( us )... );
 		}
 
 		template <typename... Us>
@@ -152,8 +161,9 @@ namespace mclo
 				&& std::is_default_constructible_v<allocator_type>
 			)
 		explicit constexpr indirect( std::in_place_t, std::initializer_list<I> init_list, Us&&... us )
-			: indirect( std::allocator_arg, allocator_type{}, std::in_place, init_list, std::forward<Us>( us )... )
+			: m_alloc()
 		{
+			m_ptr = create( m_alloc, init_list, std::forward<Us>( us )... );
 		}
 
 		template <typename I, typename... Us>
@@ -172,7 +182,6 @@ namespace mclo
 
 		constexpr ~indirect()
 		{
-			static_assert( std::is_destructible_v<T>, "T must be destructible" );
 			static_assert( sizeof( T ) != 0, "T must be complete" );
 			destroy();
 		}
@@ -182,7 +191,7 @@ namespace mclo
 			static_assert( std::is_copy_assignable_v<T>, "T must be copy assignable" );
 			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
 
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
@@ -190,26 +199,44 @@ namespace mclo
 			constexpr bool update_alloc = alloc_traits::propagate_on_container_copy_assignment::value;
 			if ( other.valueless_after_move() )
 			{
-				destroy();
-			}
-			else
-			{
-				if ( std::assignable_from<T&, T> && !valueless_after_move() && m_alloc == other.m_alloc )
+				if constexpr ( update_alloc )
 				{
-					*m_ptr = *other.m_ptr;
+					allocator_type new_alloc( other.m_alloc );
+					destroy();
+					m_alloc = std::move( new_alloc );
 				}
 				else
 				{
-					allocator_type alloc( update_alloc ? other.m_alloc : m_alloc );
-					pointer tmp = create( alloc, *other.m_ptr );
 					destroy();
-					m_ptr = tmp;
 				}
+				return *this;
 			}
 
-			if ( update_alloc )
+			if ( !valueless_after_move()
+				 && ( !update_alloc || alloc_traits::is_always_equal::value || m_alloc == other.m_alloc ) )
 			{
-				m_alloc = other.m_alloc;
+				*m_ptr = *other;
+				if constexpr ( update_alloc )
+				{
+					m_alloc = other.m_alloc;
+				}
+			}
+			else
+			{
+				if constexpr ( update_alloc )
+				{
+					allocator_type new_alloc( other.m_alloc );
+					pointer tmp = create( new_alloc, *other );
+					const pointer old_ptr = std::exchange( m_ptr, tmp );
+					destroy( old_ptr );
+					m_alloc = std::move( new_alloc );
+				}
+				else
+				{
+					pointer tmp = create( m_alloc, *other );
+					const pointer old_ptr = std::exchange( m_ptr, tmp );
+					destroy( old_ptr );
+				}
 			}
 
 			return *this;
@@ -219,34 +246,50 @@ namespace mclo
 			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
 		)
 		{
-			static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
+			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
+			if constexpr ( !update_alloc && !alloc_traits::is_always_equal::value )
+			{
+				static_assert( std::is_move_constructible_v<T>, "T must be move constructible" );
+			}
 
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
 
-			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
 			if ( other.valueless_after_move() )
 			{
 				destroy();
+				if constexpr ( update_alloc )
+				{
+					m_alloc = std::move( other.m_alloc );
+				}
+				return *this;
 			}
-			else if ( update_alloc || m_alloc == other.m_alloc )
+
+			if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
 			{
-				destroy();
-				m_ptr = std::exchange( other.m_ptr, nullptr );
+				const pointer old_ptr = std::exchange( m_ptr, std::exchange( other.m_ptr, nullptr ) );
+				destroy( old_ptr );
+				if constexpr ( update_alloc )
+				{
+					m_alloc = std::move( other.m_alloc );
+				}
 			}
 			else
 			{
-				pointer tmp = create( m_alloc, std::move( *other.m_ptr ) );
-				destroy();
-				other.destroy();
-				m_ptr = tmp;
-			}
-
-			if ( update_alloc )
-			{
-				m_alloc = other.m_alloc;
+				if ( m_alloc == other.m_alloc )
+				{
+					const pointer old_ptr = std::exchange( m_ptr, std::exchange( other.m_ptr, nullptr ) );
+					destroy( old_ptr );
+				}
+				else
+				{
+					pointer tmp = create( m_alloc, *std::move( other ) );
+					other.destroy();
+					const pointer old_ptr = std::exchange( m_ptr, tmp );
+					destroy( old_ptr );
+				}
 			}
 
 			return *this;
@@ -285,13 +328,13 @@ namespace mclo
 		[[nodiscard]] constexpr const T&& operator*() const&& noexcept
 		{
 			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing indirect that is valueless_after_move" );
-			return std::move( **this );
+			return std::move( *m_ptr );
 		}
 
 		[[nodiscard]] constexpr T&& operator*() && noexcept
 		{
 			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing indirect that is valueless_after_move" );
-			return std::move( **this );
+			return std::move( *m_ptr );
 		}
 
 		[[nodiscard]] constexpr const_pointer operator->() const noexcept
@@ -325,19 +368,13 @@ namespace mclo
 			if constexpr ( alloc_traits::propagate_on_container_swap::value )
 			{
 				swap( m_alloc, other.m_alloc );
-				swap( m_ptr, other.m_ptr );
 			}
-			else
+			else if constexpr ( !alloc_traits::is_always_equal::value )
 			{
-				if ( m_alloc == other.m_alloc )
-				{
-					swap( m_ptr, other.m_ptr );
-				}
-				else
-				{
-					MCLO_UNREACHABLE( "Cannot swap indirects with different allocators" );
-				}
+				MCLO_DEBUG_ASSERT( m_alloc == other.m_alloc, "Cannot swap indirects with different allocators" );
 			}
+
+			swap( m_ptr, other.m_ptr );
 		}
 
 		friend constexpr void swap( indirect& lhs, indirect& rhs ) noexcept( noexcept( lhs.swap( rhs ) ) )
@@ -345,79 +382,19 @@ namespace mclo
 			lhs.swap( rhs );
 		}
 
-		template <class U, class AA>
-		[[nodiscard]] friend constexpr bool operator==( const indirect& lhs, const indirect<U, AA>& rhs ) noexcept(
-			noexcept( *lhs == *rhs )
-		)
-		{
-			if ( lhs.valueless_after_move() )
-			{
-				return rhs.valueless_after_move();
-			}
-			else if ( rhs.valueless_after_move() )
-			{
-				return false;
-			}
-			else
-			{
-				return *lhs == *rhs;
-			}
-		}
-
-		template <class U, class AA>
-		[[nodiscard]] friend constexpr auto operator<=>( const indirect& lhs, const indirect<U, AA>& rhs ) noexcept(
-			noexcept( *lhs <=> *rhs )
-		) -> mclo::synth_three_way_result<T, U>
-		{
-			if ( lhs.valueless_after_move() || rhs.valueless_after_move() )
-			{
-				return !lhs.valueless_after_move() <=> !rhs.valueless_after_move();
-			}
-			else
-			{
-				return mclo::synth_three_way{}( *lhs, *rhs );
-			}
-		}
-
-		template <class U>
-		[[nodiscard]] friend constexpr bool operator==( const indirect& lhs, const U& rhs ) noexcept(
-			noexcept( *lhs == rhs )
-		)
-		{
-			if ( lhs.valueless_after_move() )
-			{
-				return false;
-			}
-			else
-			{
-				return *lhs == rhs;
-			}
-		}
-
-		template <class U>
-		[[nodiscard]] friend constexpr auto operator<=>( const indirect& lhs, const U& rhs ) noexcept(
-			noexcept( *lhs <=> rhs )
-		) -> mclo::synth_three_way_result<T, U>
-		{
-			if ( lhs.valueless_after_move() )
-			{
-				return std::strong_ordering::less;
-			}
-			else
-			{
-				return mclo::synth_three_way{}( *lhs, rhs );
-			}
-		}
-
 	private:
+		constexpr void destroy( pointer ptr ) noexcept
+		{
+			if ( ptr )
+			{
+				alloc_traits::destroy( m_alloc, std::to_address( ptr ) );
+				alloc_traits::deallocate( m_alloc, ptr, 1 );
+			}
+		}
+
 		constexpr void destroy() noexcept
 		{
-			if ( m_ptr )
-			{
-				alloc_traits::destroy( m_alloc, m_ptr );
-				alloc_traits::deallocate( m_alloc, m_ptr, 1 );
-				m_ptr = nullptr;
-			}
+			destroy( std::exchange( m_ptr, nullptr ) );
 		}
 
 		template <typename... Ts>
@@ -426,7 +403,7 @@ namespace mclo
 			pointer ptr = alloc_traits::allocate( allocator, 1 );
 			try
 			{
-				alloc_traits::construct( allocator, ptr, std::forward<Ts>( ts )... );
+				alloc_traits::construct( allocator, std::to_address( ptr ), std::forward<Ts>( ts )... );
 				return ptr;
 			}
 			catch ( ... )
@@ -440,25 +417,84 @@ namespace mclo
 		MCLO_NO_UNIQUE_ADDRESS allocator_type m_alloc;
 	};
 
+	template <typename T, typename A, typename U, typename AA>
+		requires requires( const T& lhs, const U& rhs ) {
+			{ lhs == rhs } -> std::convertible_to<bool>;
+		}
+	[[nodiscard]] constexpr bool operator==( const indirect<T, A>& lhs, const indirect<U, AA>& rhs ) noexcept(
+		noexcept( static_cast<bool>( *lhs == *rhs ) )
+	)
+	{
+		if ( lhs.valueless_after_move() || rhs.valueless_after_move() )
+		{
+			return lhs.valueless_after_move() == rhs.valueless_after_move();
+		}
+		return *lhs == *rhs;
+	}
+
+	template <typename T, typename A, typename U, typename AA>
+		requires requires( const T& a, const U& b ) { mclo::synth_three_way{}( a, b ); }
+	[[nodiscard]] constexpr auto operator<=>( const indirect<T, A>& lhs, const indirect<U, AA>& rhs ) noexcept(
+		noexcept( mclo::synth_three_way{}( *lhs, *rhs ) )
+	)
+	{
+		using result_type = mclo::synth_three_way_result<T, U>;
+		if ( lhs.valueless_after_move() || rhs.valueless_after_move() )
+		{
+			return static_cast<result_type>( !lhs.valueless_after_move() <=> !rhs.valueless_after_move() );
+		}
+		return mclo::synth_three_way{}( *lhs, *rhs );
+	}
+
+	template <typename T, typename A, typename U>
+		requires( !mclo::specialization_of<U, mclo::indirect> ) && requires( const T& lhs, const U& rhs ) {
+			{ lhs == rhs } -> std::convertible_to<bool>;
+		}
+	[[nodiscard]] constexpr bool operator==( const indirect<T, A>& lhs, const U& rhs ) noexcept(
+		noexcept( static_cast<bool>( *lhs == rhs ) )
+	)
+	{
+		if ( lhs.valueless_after_move() )
+		{
+			return false;
+		}
+		return *lhs == rhs;
+	}
+
+	template <typename T, typename A, typename U>
+		requires( !mclo::specialization_of<U, mclo::indirect> )
+		&& requires( const T& a, const U& b ) { mclo::synth_three_way{}( a, b ); }
+	[[nodiscard]] constexpr auto operator<=>( const indirect<T, A>& lhs, const U& rhs ) noexcept(
+		noexcept( mclo::synth_three_way{}( *lhs, rhs ) )
+	)
+	{
+		using result_type = mclo::synth_three_way_result<T, U>;
+		if ( lhs.valueless_after_move() )
+		{
+			return static_cast<result_type>( std::strong_ordering::less );
+		}
+		return mclo::synth_three_way{}( *lhs, rhs );
+	}
+
 	template <typename T>
 	indirect( T ) -> indirect<T>;
 
-	template <typename T, typename Allocator>
+	template <typename Allocator, typename T>
 	indirect( std::allocator_arg_t, Allocator, T )
 		-> indirect<T, typename std::allocator_traits<Allocator>::template rebind_alloc<T>>;
-
-	namespace pmr
-	{
-		template <typename T>
-		using indirect = mclo::indirect<T, std::pmr::polymorphic_allocator<T>>;
-	}
 }
 
 template <typename T, typename Allocator>
-	requires requires( T a ) { std::hash<T>{}( a ); }
+	requires std::is_default_constructible_v<std::hash<T>> && std::is_copy_constructible_v<std::hash<T>>
+	&& std::is_move_constructible_v<std::hash<T>> && std::is_copy_assignable_v<std::hash<T>>
+	&& std::is_move_assignable_v<std::hash<T>> && requires( const std::hash<T>& hasher, const T& value ) {
+		   { hasher( value ) } -> std::same_as<std::size_t>;
+	   }
 struct std::hash<mclo::indirect<T, Allocator>>
 {
-	std::size_t operator()( const mclo::indirect<T, Allocator>& value ) const noexcept
+	[[nodiscard]] std::size_t operator()( const mclo::indirect<T, Allocator>& value ) const noexcept(
+		noexcept( std::hash<T>{}( *value ) )
+	)
 	{
 		if ( value.valueless_after_move() )
 		{
@@ -469,3 +505,9 @@ struct std::hash<mclo::indirect<T, Allocator>>
 };
 
 #endif
+
+namespace mclo::pmr
+{
+	template <typename T>
+	using indirect = mclo::indirect<T, std::pmr::polymorphic_allocator<T>>;
+}

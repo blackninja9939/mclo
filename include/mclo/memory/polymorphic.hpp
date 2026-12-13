@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <memory_resource>
 
 #ifdef __cpp_lib_polymorphic
 
@@ -16,10 +17,11 @@ namespace mclo
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/attributes.hpp"
 
-#include <compare>
 #include <concepts>
-#include <memory_resource>
+#include <cstddef>
+#include <initializer_list>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -82,14 +84,16 @@ namespace mclo
 			constexpr object_control_block( const Allocator& allocator, Ts&&... ts )
 			{
 				value_alloc alloc( allocator );
-				value_traits::construct( alloc, &m_storage.m_object, std::forward<Ts>( ts )... );
-				control_block::m_ptr = &m_storage.m_object;
+				value_traits::construct( alloc, std::addressof( m_storage.m_object ), std::forward<Ts>( ts )... );
+				control_block::m_ptr = std::pointer_traits<typename alloc_traits::pointer>::pointer_to(
+					static_cast<T&>( m_storage.m_object )
+				);
 			}
 
 			constexpr void destroy( const Allocator& allocator ) noexcept override
 			{
 				value_alloc alloc( allocator );
-				value_traits::destroy( alloc, &m_storage.m_object );
+				value_traits::destroy( alloc, std::addressof( m_storage.m_object ) );
 
 				control_block_alloc cb_alloc( allocator );
 				auto* self = this;
@@ -99,33 +103,18 @@ namespace mclo
 
 			constexpr control_block* clone( const Allocator& allocator ) const override
 			{
-				control_block_alloc alloc( allocator );
-				object_control_block* copy = control_block_traits::allocate( alloc, 1 );
-				try
-				{
-					control_block_traits::construct( alloc, copy, allocator, m_storage.m_object );
-					return copy;
-				}
-				catch ( ... )
-				{
-					control_block_traits::deallocate( alloc, copy, 1 );
-					throw;
-				}
+				return polymorphic::create<U>( allocator, m_storage.m_object );
 			}
 
 			constexpr control_block* move( const Allocator& allocator ) override
 			{
-				control_block_alloc alloc( allocator );
-				object_control_block* copy = control_block_traits::allocate( alloc, 1 );
-				try
+				if constexpr ( std::is_move_constructible_v<U> )
 				{
-					control_block_traits::construct( alloc, copy, allocator, std::move( m_storage.m_object ) );
-					return copy;
+					return polymorphic::create<U>( allocator, std::move( m_storage.m_object ) );
 				}
-				catch ( ... )
+				else
 				{
-					control_block_traits::deallocate( alloc, copy, 1 );
-					throw;
+					return polymorphic::create<U>( allocator, m_storage.m_object );
 				}
 			}
 		};
@@ -179,8 +168,8 @@ namespace mclo
 		}
 
 		constexpr polymorphic( polymorphic&& other ) noexcept
-			: m_alloc( std::move( other.m_alloc ) )
-			, m_control_block( std::exchange( other.m_control_block, nullptr ) )
+			: m_control_block( std::exchange( other.m_control_block, nullptr ) )
+			, m_alloc( std::move( other.m_alloc ) )
 		{
 		}
 
@@ -189,17 +178,16 @@ namespace mclo
 		)
 			: m_alloc( alloc )
 		{
-			using std::swap;
 			if constexpr ( alloc_traits::is_always_equal::value )
 			{
-				swap( m_control_block, other.m_control_block );
+				m_control_block = std::exchange( other.m_control_block, nullptr );
 			}
 			else
 			{
 				static_assert( sizeof( T ) != 0, "T must be complete" );
 				if ( m_alloc == other.m_alloc )
 				{
-					swap( m_control_block, other.m_control_block );
+					m_control_block = std::exchange( other.m_control_block, nullptr );
 				}
 				else if ( !other.valueless_after_move() )
 				{
@@ -221,7 +209,7 @@ namespace mclo
 			requires( is_convertible_from<U> )
 			: m_alloc( alloc )
 		{
-			m_control_block = create<U>( m_alloc, std::forward<U>( value ) );
+			m_control_block = create<std::remove_cvref_t<U>>( m_alloc, std::forward<U>( value ) );
 		}
 
 		template <typename U, typename... Us>
@@ -275,7 +263,7 @@ namespace mclo
 
 		constexpr polymorphic& operator=( const polymorphic& other )
 		{
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
@@ -292,7 +280,7 @@ namespace mclo
 				m_control_block = tmp;
 			}
 
-			if ( update_alloc )
+			if constexpr ( update_alloc )
 			{
 				m_alloc = other.m_alloc;
 			}
@@ -304,7 +292,7 @@ namespace mclo
 			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
 		)
 		{
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
@@ -314,7 +302,12 @@ namespace mclo
 			{
 				destroy();
 			}
-			else if ( update_alloc || m_alloc == other.m_alloc )
+			else if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
+			{
+				destroy();
+				m_control_block = std::exchange( other.m_control_block, nullptr );
+			}
+			else if ( m_alloc == other.m_alloc )
 			{
 				destroy();
 				m_control_block = std::exchange( other.m_control_block, nullptr );
@@ -327,9 +320,9 @@ namespace mclo
 				m_control_block = tmp;
 			}
 
-			if ( update_alloc )
+			if constexpr ( update_alloc )
 			{
-				m_alloc = other.m_alloc;
+				m_alloc = std::move( other.m_alloc );
 			}
 
 			return *this;
@@ -337,37 +330,41 @@ namespace mclo
 
 		[[nodiscard]] constexpr const T& operator*() const& noexcept
 		{
-			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing indirect that is valueless_after_move" );
+			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing polymorphic that is valueless_after_move" );
 			return *m_control_block->m_ptr;
 		}
 
 		[[nodiscard]] constexpr T& operator*() & noexcept
 		{
-			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing indirect that is valueless_after_move" );
+			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing polymorphic that is valueless_after_move" );
 			return *m_control_block->m_ptr;
 		}
 
 		[[nodiscard]] constexpr const T&& operator*() const&& noexcept
 		{
-			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing indirect that is valueless_after_move" );
-			return std::move( **this );
+			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing polymorphic that is valueless_after_move" );
+			return std::move( *m_control_block->m_ptr );
 		}
 
 		[[nodiscard]] constexpr T&& operator*() && noexcept
 		{
-			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing indirect that is valueless_after_move" );
-			return std::move( **this );
+			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Dereferencing polymorphic that is valueless_after_move" );
+			return std::move( *m_control_block->m_ptr );
 		}
 
 		[[nodiscard]] constexpr const_pointer operator->() const noexcept
 		{
-			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Getting pointer for indirect that is valueless_after_move" );
+			MCLO_DEBUG_ASSERT(
+				!valueless_after_move(), "Getting pointer for polymorphic that is valueless_after_move"
+			);
 			return m_control_block->m_ptr;
 		}
 
 		[[nodiscard]] constexpr pointer operator->() noexcept
 		{
-			MCLO_DEBUG_ASSERT( !valueless_after_move(), "Getting pointer for indirect that is valueless_after_move" );
+			MCLO_DEBUG_ASSERT(
+				!valueless_after_move(), "Getting pointer for polymorphic that is valueless_after_move"
+			);
 			return m_control_block->m_ptr;
 		}
 
@@ -390,19 +387,13 @@ namespace mclo
 			if constexpr ( alloc_traits::propagate_on_container_swap::value )
 			{
 				swap( m_alloc, other.m_alloc );
-				swap( m_control_block, other.m_control_block );
 			}
-			else
+			else if constexpr ( !alloc_traits::is_always_equal::value )
 			{
-				if ( m_alloc == other.m_alloc )
-				{
-					swap( m_control_block, other.m_control_block );
-				}
-				else
-				{
-					MCLO_UNREACHABLE( "Cannot swap polymorphics with different allocators" );
-				}
+				MCLO_DEBUG_ASSERT( m_alloc == other.m_alloc, "Cannot swap polymorphics with different allocators" );
 			}
+
+			swap( m_control_block, other.m_control_block );
 		}
 
 		friend constexpr void swap( polymorphic& lhs, polymorphic& rhs ) noexcept( noexcept( lhs.swap( rhs ) ) )
@@ -413,10 +404,9 @@ namespace mclo
 	private:
 		constexpr void destroy() noexcept
 		{
-			if ( m_control_block )
+			if ( control_block* const cb = std::exchange( m_control_block, nullptr ) )
 			{
-				m_control_block->destroy( m_alloc );
-				m_control_block = nullptr;
+				cb->destroy( m_alloc );
 			}
 		}
 
@@ -444,12 +434,12 @@ namespace mclo
 		control_block* m_control_block = nullptr;
 		MCLO_NO_UNIQUE_ADDRESS allocator_type m_alloc;
 	};
-
-	namespace pmr
-	{
-		template <typename T>
-		using polymorphic = polymorphic<T, std::pmr::polymorphic_allocator<T>>;
-	}
 }
 
 #endif
+
+namespace mclo::pmr
+{
+	template <typename T>
+	using polymorphic = mclo::polymorphic<T, std::pmr::polymorphic_allocator<T>>;
+}

@@ -4,18 +4,33 @@
 
 #include <compare>
 #include <concepts>
+#include <utility>
 
 namespace mclo
 {
 	namespace detail
 	{
-		template <class B>
+		template <typename B>
 		concept ConvertsToBool = std::convertible_to<B, bool>;
 
-		template <class B>
+		template <typename B>
 		concept BooleanTestable = ConvertsToBool<B> && requires( B&& b ) {
 			{ !std::forward<B>( b ) } -> ConvertsToBool;
 		};
+
+		template <typename T, typename U>
+		constexpr bool is_nothrow_synth_three_way() noexcept
+		{
+			if constexpr ( std::three_way_comparable_with<T, U> )
+			{
+				return noexcept( std::declval<const T&>() <=> std::declval<const U&>() );
+			}
+			else
+			{
+				return noexcept( bool( std::declval<const T&>() < std::declval<const U&>() ) )
+					&& noexcept( bool( std::declval<const U&>() < std::declval<const T&>() ) );
+			}
+		}
 	}
 
 	/// @brief Function object that yields a three way comparison result even for types lacking @c operator<=>.
@@ -35,7 +50,7 @@ namespace mclo
 		template <typename T, typename U>
 		[[nodiscard]] MCLO_STATIC_CALL_OPERATOR constexpr auto operator()(
 			const T& lhs, const U& rhs
-		) MCLO_CONST_CALL_OPERATOR noexcept( noexcept( lhs < rhs ) && noexcept( rhs < lhs ) )
+		) MCLO_CONST_CALL_OPERATOR noexcept( detail::is_nothrow_synth_three_way<T, U>() )
 			requires requires {
 				{ lhs < rhs } -> detail::BooleanTestable;
 				{ rhs < lhs } -> detail::BooleanTestable;

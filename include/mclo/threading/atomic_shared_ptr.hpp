@@ -137,7 +137,7 @@ namespace mclo
 		/// @brief Constructs the atomic pointer taking ownership of @p desired.
 		/// @param desired The strong reference to adopt; its ownership is transferred into the slot.
 		atomic_shared_ptr( intrusive_ptr<T> desired ) noexcept
-			: m_slot( counted_ptr{ desired.detatch(), 0 } )
+			: m_slot( counted_ptr{ desired.detach(), 0 } )
 		{
 		}
 
@@ -189,7 +189,7 @@ namespace mclo
 				atomic_shared_ptr_ref_counter_add_external( old.m_ptr, old.m_access_count );
 				intrusive_ptr_release_ref( old.m_ptr );
 			}
-			desired.detatch();
+			( void )desired.detach();
 		}
 
 		/// @brief Atomically replaces the held object with @p desired, releasing the previous one.
@@ -225,7 +225,7 @@ namespace mclo
 				atomic_shared_ptr_ref_counter_add_external( old.m_ptr, old.m_access_count );
 				intrusive_ptr_release_ref( old.m_ptr );
 			}
-			desired.detatch();
+			( void )desired.detach();
 			return result;
 		}
 
@@ -265,7 +265,7 @@ namespace mclo
 					atomic_shared_ptr_ref_counter_add_external( oldval.m_ptr, oldval.m_access_count );
 					intrusive_ptr_release_ref( oldval.m_ptr );
 				}
-				desired.detatch();
+				( void )desired.detach();
 				return true;
 			}
 

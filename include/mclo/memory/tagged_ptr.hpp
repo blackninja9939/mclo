@@ -2,33 +2,78 @@
 
 #include "mclo/debug/assert.hpp"
 #include "mclo/memory/allocate_from_tuple.hpp"
+#include "mclo/numeric/align.hpp"
 #include "mclo/numeric/standard_integer_type.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cinttypes>
 #include <climits>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <memory>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
 	namespace detail
 	{
 		template <typename T>
-		constexpr bool is_default_zero_initialized()
+		consteval bool is_zero_initializable() noexcept
 		{
-			using byte_array = std::array<std::byte, sizeof( T )>;
-			constexpr byte_array bytes = std::bit_cast<byte_array>( T() );
-			return std::all_of( bytes.begin(), bytes.end(), []( const std::byte b ) { return b == std::byte( 0 ); } );
+			if constexpr ( std::is_trivially_default_constructible_v<T> )
+			{
+				return true;
+			}
+			else if constexpr ( std::is_default_constructible_v<T> && std::is_trivially_copyable_v<T> )
+			{
+				using byte_array = std::array<std::byte, sizeof( T )>;
+				constexpr byte_array bytes = std::bit_cast<byte_array>( T() );
+				return std::all_of( bytes.begin(), bytes.end(), []( const std::byte b ) {
+					return b == std::byte( 0 );
+				} );
+			}
+			else
+			{
+				return false;
+			}
 		}
 
 		template <typename T>
-		constexpr bool is_zero_initializeable_v =
-			std::is_trivially_default_constructible_v<T> || is_default_zero_initialized<T>();
+		constexpr bool is_zero_initializable_v = is_zero_initializable<T>();
 
-		inline constexpr std::size_t platform_free_upper_bits = ( sizeof( void* ) * CHAR_BIT ) - 48;
+		template <typename Tag>
+		struct tagged_ptr_storage_type
+		{
+			using type = mclo::uint_least_t<sizeof( Tag ) * CHAR_BIT>;
+		};
+
+		template <>
+		struct tagged_ptr_storage_type<bool>
+		{
+			using type = std::uint8_t;
+		};
+
+		template <typename Tag>
+			requires( std::is_integral_v<Tag> && !std::is_same_v<Tag, bool> )
+		struct tagged_ptr_storage_type<Tag>
+		{
+			using type = std::make_unsigned_t<Tag>;
+		};
+
+		template <typename Tag>
+			requires std::is_enum_v<Tag>
+		struct tagged_ptr_storage_type<Tag>
+		{
+			using type = std::make_unsigned_t<std::underlying_type_t<Tag>>;
+		};
+
+		inline constexpr std::size_t platform_free_upper_bits = ( sizeof( void* ) * CHAR_BIT ) > 48
+			? ( ( sizeof( void* ) * CHAR_BIT ) - 48 )
+			: 0;
 	}
 
 	/// @brief A pointer that packs a small tag value into its otherwise-unused bits.
@@ -39,12 +84,15 @@ namespace mclo
 	/// @tparam T The pointee type.
 	/// @tparam Tag The tag type stored in the spare bits. Must be trivially copyable, trivially destructible and
 	/// zero-initializable.
-	/// @tparam Alignment The alignment the stored pointer is guaranteed to satisfy, defaulting to @c alignof(T). A
-	/// larger alignment frees more low bits for the tag.
-	/// @warning The stored pointer must be aligned to at least @p Alignment, otherwise behaviour is undefined.
+	/// @tparam Alignment The alignment the stored pointer is guaranteed to satisfy, defaulting to @c alignof(T). Must
+	/// be a power of two. A larger alignment frees more low bits for the tag.
+	/// @warning The stored pointer must be aligned to at least @p Alignment and reside within the platform's canonical
+	/// user-space address bits (48-bit on 64-bit platforms), otherwise behaviour is undefined.
 	template <typename T, typename Tag, std::size_t Alignment = alignof( T )>
 	class tagged_ptr
 	{
+		static_assert( mclo::is_pow2( Alignment ), "Alignment must be a power of two" );
+
 	public:
 		/// @brief The pointee type.
 		using element_type = T;
@@ -59,29 +107,40 @@ namespace mclo
 
 	private:
 		static constexpr std::size_t free_upper_bits = detail::platform_free_upper_bits;
-		static constexpr std::size_t free_lower_bits = std::bit_width( Alignment ) - 1;
+		static constexpr std::size_t free_lower_bits = std::countr_zero( Alignment );
 		static constexpr std::size_t total_free_bits = free_upper_bits + free_lower_bits;
-		static constexpr std::size_t used_ptr_bits = ( sizeof( void* ) * CHAR_BIT ) - total_free_bits;
 
-		static constexpr std::size_t tag_mask = ( packed_type( 1 ) << total_free_bits ) - 1;
-		static constexpr std::size_t ptr_mask = ~tag_mask;
+		static_assert(
+			total_free_bits < ( sizeof( packed_type ) * CHAR_BIT ), "Total free bits must be less than pointer width"
+		);
+
+		static constexpr packed_type tag_mask = mclo::pow2( static_cast<packed_type>( total_free_bits ) ) - 1;
+		static constexpr packed_type ptr_mask = ~tag_mask;
 
 		static constexpr bool is_integer = std::is_integral_v<Tag> || std::is_enum_v<Tag>;
 
-		using tag_storage_type = mclo::uint_least_t<sizeof( Tag ) * CHAR_BIT>;
-		static_assert(
-			std::is_convertible_v<tag_storage_type, packed_type>, "Tag type is too large to fit in a uintptr_t"
-		);
+		using tag_storage_type = typename detail::tagged_ptr_storage_type<Tag>::type;
+		static_assert( sizeof( Tag ) <= sizeof( packed_type ), "Tag type is too large to fit in a uintptr_t" );
 
 		[[nodiscard]] static constexpr packed_type pack_tag_unchecked( const Tag tag ) noexcept
 		{
 			if constexpr ( is_integer )
 			{
-				return static_cast<packed_type>( tag );
+				return static_cast<packed_type>( static_cast<tag_storage_type>( tag ) );
+			}
+			else if constexpr ( sizeof( Tag ) == sizeof( tag_storage_type ) )
+			{
+				return static_cast<packed_type>( std::bit_cast<tag_storage_type>( tag ) );
 			}
 			else
 			{
-				return std::bit_cast<tag_storage_type>( tag );
+				const auto bytes = std::bit_cast<std::array<std::uint8_t, sizeof( Tag )>>( tag );
+				packed_type result = 0;
+				for ( std::size_t index = 0; index < sizeof( Tag ); ++index )
+				{
+					result |= static_cast<packed_type>( bytes[ index ] ) << ( index * CHAR_BIT );
+				}
+				return result;
 			}
 		}
 
@@ -89,7 +148,7 @@ namespace mclo
 		static_assert( std::is_trivially_destructible_v<tag_type>, "Tag type must be trivially destructible" );
 		static_assert( std::is_trivially_copyable_v<tag_type>, "Tag type must be trivially copyable" );
 		static_assert(
-			detail::is_zero_initializeable_v<tag_type>, "Tag type must be able to be initialized with all bits zero"
+			detail::is_zero_initializable_v<tag_type>, "Tag type must be able to be initialized with all bits zero"
 		);
 
 		/// @brief Reports whether the given tag value fits in the available spare bits.
@@ -158,7 +217,7 @@ namespace mclo
 			m_bits = pack_ptr( ptr ) | ( m_bits & tag_mask );
 		}
 		/// @brief Sets the stored pointer to null, preserving the current tag.
-		void clear_ptr() noexcept
+		constexpr void clear_ptr() noexcept
 		{
 			m_bits &= tag_mask;
 		}
@@ -176,7 +235,7 @@ namespace mclo
 		}
 
 		/// @brief Resets to a null pointer and zero tag.
-		void reset() noexcept
+		constexpr void reset() noexcept
 		{
 			m_bits = 0;
 		}
@@ -206,8 +265,10 @@ namespace mclo
 		}
 
 		/// @brief Dereferences the stored pointer.
+		/// @pre The stored pointer must be non-null.
 		[[nodiscard]] std::add_lvalue_reference_t<element_type> operator*() const noexcept
 		{
+			MCLO_DEBUG_ASSERT( static_cast<bool>( *this ), "Dereferencing null tagged_ptr" );
 			return *get();
 		}
 		/// @brief Accesses members of the pointee through the stored pointer.
@@ -217,9 +278,9 @@ namespace mclo
 		}
 
 		/// @brief Returns true if the stored pointer is non-null.
-		[[nodiscard]] explicit operator bool() const noexcept
+		[[nodiscard]] constexpr explicit operator bool() const noexcept
 		{
-			return get() != nullptr;
+			return ( m_bits & ptr_mask ) != 0;
 		}
 
 		/// @brief Compares two tagged pointers for equality of both pointer and tag.
@@ -227,8 +288,13 @@ namespace mclo
 		{
 			return lhs.m_bits == rhs.m_bits;
 		}
+		/// @brief Compares the stored pointer against null, ignoring the tag.
+		[[nodiscard]] friend constexpr bool operator==( const tagged_ptr& lhs, std::nullptr_t ) noexcept
+		{
+			return ( lhs.m_bits & ptr_mask ) == 0;
+		}
 		/// @brief Compares the stored pointer against a raw pointer, ignoring the tag.
-		[[nodiscard]] friend constexpr bool operator==( const tagged_ptr& lhs, const const_pointer rhs ) noexcept
+		[[nodiscard]] friend bool operator==( const tagged_ptr& lhs, const const_pointer rhs ) noexcept
 		{
 			return lhs.get() == rhs;
 		}
@@ -250,9 +316,16 @@ namespace mclo
 		{
 			const auto ptr_bits = reinterpret_cast<packed_type>( ptr );
 			MCLO_DEBUG_ASSERT(
-				( ptr_bits == 0 || std::bit_floor( ptr_bits ) >= free_lower_bits ),
-				"Ptr is too strictly aligned, it must be aligned to at least Alignment"
+				mclo::is_aligned( ptr_bits, static_cast<packed_type>( Alignment ) ),
+				"Pointer is not aligned to at least Alignment"
 			);
+			if constexpr ( free_upper_bits > 0 )
+			{
+				MCLO_DEBUG_ASSERT(
+					( ptr_bits >> ( ( sizeof( packed_type ) * CHAR_BIT ) - free_upper_bits ) ) == 0,
+					"Pointer has non-zero upper bits that cannot be packed"
+				);
+			}
 			return ptr_bits << free_upper_bits;
 		}
 		[[nodiscard]] static pointer unpack_ptr( packed_type ptr ) noexcept
@@ -267,13 +340,23 @@ namespace mclo
 		}
 		[[nodiscard]] static constexpr tag_type unpack_tag( packed_type tag ) noexcept
 		{
+			const packed_type raw = tag & tag_mask;
 			if constexpr ( is_integer )
 			{
-				return static_cast<tag_type>( tag & tag_mask );
+				return static_cast<tag_type>( static_cast<tag_storage_type>( raw ) );
+			}
+			else if constexpr ( sizeof( tag_type ) == sizeof( tag_storage_type ) )
+			{
+				return std::bit_cast<tag_type>( static_cast<tag_storage_type>( raw ) );
 			}
 			else
 			{
-				return std::bit_cast<tag_type>( tag_storage_type( tag & tag_mask ) );
+				std::array<std::uint8_t, sizeof( tag_type )> bytes{};
+				for ( std::size_t index = 0; index < sizeof( tag_type ); ++index )
+				{
+					bytes[ index ] = static_cast<std::uint8_t>( raw >> ( index * CHAR_BIT ) );
+				}
+				return std::bit_cast<tag_type>( bytes );
 			}
 		}
 
@@ -288,17 +371,21 @@ namespace mclo
 	/// @brief An owning @ref tagged_ptr that deletes the pointee on destruction, like @c std::unique_ptr.
 	/// @details Combines unique ownership with the spare-bit tag storage of @ref tagged_ptr. The pointer is deleted
 	/// whenever it is replaced or the owner is destroyed. Because the deleter uses plain @c delete, the stored
-	/// pointer is only assumed aligned to @c alignof(std::max_align_t), which determines the available tag bits.
+	/// pointer is aligned to at least @c std::max(alignof(std::max_align_t), alignof(T)), which determines the
+	/// available tag bits.
 	/// @tparam T The pointee type, deleted via @c delete on destruction.
 	/// @tparam Tag The tag type stored in the spare bits.
 	template <typename T, typename Tag>
-	class tagged_unique_ptr : public tagged_ptr<T, Tag, alignof( std::max_align_t )>
+	class tagged_unique_ptr : public tagged_ptr<T, Tag, std::max( alignof( std::max_align_t ), alignof( T ) )>
 	{
-		using base = tagged_ptr<T, Tag, alignof( std::max_align_t )>;
+		static_assert( !std::is_array_v<T>, "tagged_unique_ptr does not support array types" );
 
-		void delete_ptr()
+		using base = tagged_ptr<T, Tag, std::max( alignof( std::max_align_t ), alignof( T ) )>;
+
+		static void delete_ptr( typename base::pointer ptr ) noexcept
 		{
-			delete base::get();
+			static_assert( sizeof( T ) > 0, "Cannot delete pointer to incomplete type" );
+			delete ptr;
 		}
 
 	public:
@@ -311,13 +398,20 @@ namespace mclo
 
 		/// @brief Move constructor. Transfers ownership and tag, leaving @p other empty.
 		tagged_unique_ptr( tagged_unique_ptr&& other ) noexcept
-			: base( other.release(), other.tag() )
+			: base( other.packed() )
 		{
+			other.base::reset();
 		}
 		/// @brief Move assignment. Deletes the current pointee then transfers ownership and tag from @p other.
 		tagged_unique_ptr& operator=( tagged_unique_ptr&& other ) noexcept
 		{
-			reset( other.release(), other.tag() );
+			if ( this != std::addressof( other ) )
+			{
+				const tag_type other_tag = other.tag();
+				const pointer other_ptr = other.release();
+				other.clear_tag();
+				reset( other_ptr, other_tag );
+			}
 			return *this;
 		}
 
@@ -326,6 +420,13 @@ namespace mclo
 		tagged_unique_ptr& operator=( pointer ptr ) noexcept
 		{
 			set_ptr( ptr );
+			return *this;
+		}
+
+		/// @brief Deletes the current pointee and stores null, preserving the tag.
+		tagged_unique_ptr& operator=( std::nullptr_t ) noexcept
+		{
+			clear_ptr();
 			return *this;
 		}
 
@@ -342,42 +443,68 @@ namespace mclo
 		/// @param ptr The pointer to take ownership of.
 		void set_ptr( pointer ptr ) noexcept
 		{
-			delete_ptr();
+			const pointer old = base::get();
 			base::set_ptr( ptr );
+			if ( old != ptr )
+			{
+				delete_ptr( old );
+			}
 		}
 		/// @brief Deletes the current pointee and stores null, preserving the tag.
 		void clear_ptr() noexcept
 		{
-			delete_ptr();
+			const pointer old = base::get();
 			base::clear_ptr();
+			delete_ptr( old );
 		}
 
 		/// @brief Deletes the current pointee and resets to null with a zero tag.
 		void reset() noexcept
 		{
-			delete_ptr();
+			const pointer old = base::get();
 			base::reset();
+			delete_ptr( old );
 		}
 		/// @brief Deletes the current pointee and takes ownership of @p ptr with a zero tag.
 		/// @param ptr The pointer to take ownership of.
 		void reset( pointer ptr ) noexcept
 		{
-			delete_ptr();
+			const pointer old = base::get();
 			base::reset( ptr );
+			if ( old != ptr )
+			{
+				delete_ptr( old );
+			}
 		}
 		/// @brief Deletes the current pointee and takes ownership of @p ptr with the given tag.
 		/// @param ptr The pointer to take ownership of.
 		/// @param tag The tag to store.
 		void reset( pointer ptr, const tag_type tag ) noexcept
 		{
-			delete_ptr();
+			const pointer old = base::get();
 			base::reset( ptr, tag );
+			if ( old != ptr )
+			{
+				delete_ptr( old );
+			}
+		}
+
+		/// @brief Swaps ownership and tags with another @ref tagged_unique_ptr.
+		void swap( tagged_unique_ptr& other ) noexcept
+		{
+			base::swap( other );
+		}
+
+		/// @brief Swaps two @ref tagged_unique_ptr instances.
+		friend void swap( tagged_unique_ptr& lhs, tagged_unique_ptr& rhs ) noexcept
+		{
+			lhs.swap( rhs );
 		}
 
 		/// @brief Destroys the owner, deleting the stored pointee.
 		~tagged_unique_ptr()
 		{
-			delete_ptr();
+			delete_ptr( base::get() );
 		}
 	};
 
@@ -437,10 +564,19 @@ namespace mclo
 	}
 }
 
-template <typename T, typename Tag>
-struct std::hash<mclo::tagged_ptr<T, Tag>>
+template <typename T, typename Tag, std::size_t Alignment>
+struct std::hash<mclo::tagged_ptr<T, Tag, Alignment>>
 {
-	[[nodiscard]] std::size_t operator()( const mclo::tagged_ptr<T, Tag>& ptr ) const noexcept
+	[[nodiscard]] std::size_t operator()( const mclo::tagged_ptr<T, Tag, Alignment>& ptr ) const noexcept
+	{
+		return std::hash<std::uintptr_t>{}( ptr.packed() );
+	}
+};
+
+template <typename T, typename Tag>
+struct std::hash<mclo::tagged_unique_ptr<T, Tag>>
+{
+	[[nodiscard]] std::size_t operator()( const mclo::tagged_unique_ptr<T, Tag>& ptr ) const noexcept
 	{
 		return std::hash<std::uintptr_t>{}( ptr.packed() );
 	}

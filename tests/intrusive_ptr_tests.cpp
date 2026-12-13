@@ -117,13 +117,14 @@ TEST_CASE( "intrusive_ptr with pointer copy move replaces and maintains referenc
 	CHECK( raw->use_count() == 1 );
 }
 
-TEST_CASE( "intrusive_ptr with pointer detatch clears and maintains reference", "[new_type]" )
+TEST_CASE( "intrusive_ptr with pointer detach clears and maintains reference", "[intrusive_ptr]" )
 {
 	bool deleted = false;
 	const auto raw = new deletion_tracker( deleted );
 	{
 		mclo::intrusive_ptr<deletion_tracker> ptr( raw );
-		ptr.detatch();
+		const auto detached = ptr.detach();
+		CHECK( detached == raw );
 		CHECK_FALSE( deleted );
 		CHECK_FALSE( ptr );
 	}
@@ -131,7 +132,7 @@ TEST_CASE( "intrusive_ptr with pointer detatch clears and maintains reference", 
 	delete raw;
 }
 
-TEST_CASE( "intrusive_ptr with reset clears and decrements reference", "[new_type]" )
+TEST_CASE( "intrusive_ptr with reset clears and decrements reference", "[intrusive_ptr]" )
 {
 	bool deleted = false;
 	const auto raw = new deletion_tracker( deleted );
@@ -141,7 +142,7 @@ TEST_CASE( "intrusive_ptr with reset clears and decrements reference", "[new_typ
 	CHECK( deleted );
 }
 
-TEST_CASE( "intrusive_ptr reset nullptr clears and decrements reference", "[new_type]" )
+TEST_CASE( "intrusive_ptr reset nullptr clears and decrements reference", "[intrusive_ptr]" )
 {
 	bool deleted = false;
 	const auto raw = new deletion_tracker( deleted );
@@ -151,7 +152,7 @@ TEST_CASE( "intrusive_ptr reset nullptr clears and decrements reference", "[new_
 	CHECK( deleted );
 }
 
-TEST_CASE( "intrusive_ptr assign nullptr clears and decrements reference", "[new_type]" )
+TEST_CASE( "intrusive_ptr assign nullptr clears and decrements reference", "[intrusive_ptr]" )
 {
 	bool deleted = false;
 	const auto raw = new deletion_tracker( deleted );
@@ -161,13 +162,13 @@ TEST_CASE( "intrusive_ptr assign nullptr clears and decrements reference", "[new
 	CHECK( deleted );
 }
 
-TEST_CASE( "intrusive_ptr reset other object replaces and decrements original reference", "[new_type]" )
+TEST_CASE( "intrusive_ptr reset other object replaces and decrements original reference", "[intrusive_ptr]" )
 {
 	bool deleted = false;
 	const auto raw = new deletion_tracker( deleted );
 
 	bool deleted2 = false;
-	const auto raw2 = new deletion_tracker( deleted );
+	const auto raw2 = new deletion_tracker( deleted2 );
 
 	mclo::intrusive_ptr<deletion_tracker> ptr( raw );
 	ptr.reset( raw2 );
@@ -177,4 +178,80 @@ TEST_CASE( "intrusive_ptr reset other object replaces and decrements original re
 	check_ptr_equals( ptr, raw2 );
 	REQUIRE( ptr );
 	CHECK( ptr->use_count() == 1 );
+}
+
+TEST_CASE( "intrusive_ptr owning parent node, reset to child owned by parent, keeps child alive", "[intrusive_ptr]" )
+{
+	struct node : mclo::intrusive_ref_counter<node>
+	{
+		int id = 0;
+		mclo::intrusive_ptr<node> child;
+		explicit node( int v ) noexcept
+			: id( v )
+		{
+		}
+	};
+
+	auto* const child_raw = new node( 2 );
+	auto* const parent_raw = new node( 1 );
+	parent_raw->child = child_raw;
+	mclo::intrusive_ptr<node> ptr( parent_raw );
+
+	ptr.reset( ptr->child.get() );
+
+	REQUIRE( ptr );
+	CHECK( ptr.get() == child_raw );
+	CHECK( ptr->id == 2 );
+	CHECK( ptr->use_count() == 1 );
+}
+
+TEST_CASE(
+	"intrusive_ptr<Base>, converting move assign from intrusive_ptr<Derived>, transfers ownership", "[intrusive_ptr]"
+)
+{
+	struct base : mclo::intrusive_ref_counter<base>
+	{
+		virtual ~base() = default;
+		virtual int value() const noexcept
+		{
+			return 1;
+		}
+	};
+	struct derived : base
+	{
+		int value() const noexcept override
+		{
+			return 42;
+		}
+	};
+
+	mclo::intrusive_ptr<derived> derived_ptr( new derived() );
+	mclo::intrusive_ptr<base> base_ptr;
+
+	base_ptr = std::move( derived_ptr );
+
+	CHECK_FALSE( derived_ptr );
+	REQUIRE( base_ptr );
+	CHECK( base_ptr->value() == 42 );
+	CHECK( base_ptr->use_count() == 1 );
+}
+
+TEST_CASE( "intrusive_ptr, std::hash, matches underlying raw pointer hash", "[intrusive_ptr]" )
+{
+	auto* const raw = new test_type();
+	const mclo::intrusive_ptr<test_type> ptr( raw );
+
+	CHECK( std::hash<mclo::intrusive_ptr<test_type>>{}( ptr ) == std::hash<test_type*>{}( raw ) );
+}
+
+TEST_CASE( "make_intrusive, constructs object with use_count of one", "[intrusive_ptr]" )
+{
+	bool deleted = false;
+	{
+		const auto ptr = mclo::make_intrusive<deletion_tracker>( deleted );
+		REQUIRE( ptr );
+		CHECK( ptr->use_count() == 1 );
+		CHECK_FALSE( deleted );
+	}
+	CHECK( deleted );
 }

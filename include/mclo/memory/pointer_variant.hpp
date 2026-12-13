@@ -7,8 +7,13 @@
 #include "mclo/meta/nth_type.hpp"
 #include "mclo/meta/type_list.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -26,15 +31,18 @@ namespace mclo
 		static constexpr std::size_t size = sizeof...( Ts );
 
 	private:
-		using ptr_type = tagged_ptr<const void, std::uint8_t, std::max( { alignof( Ts )... } )>;
+		using ptr_type = tagged_ptr<const void, std::uint8_t, std::min( { alignof( Ts )... } )>;
 
 		static_assert( size > 0, "Must have at least one alternative" );
-		static_assert( ptr_type::can_store_tag( size - 1 ), "Too many alternatives in pointer_variant" );
+		static_assert(
+			size <= 256 && ptr_type::can_store_tag( static_cast<std::uint8_t>( size - 1 ) ),
+			"Too many alternatives in pointer_variant"
+		);
 
 		using ptr_alternatives = meta::type_list<Ts...>;
 
 		template <typename T>
-		static constexpr std::size_t tag_v = meta::index_of_v<T, ptr_alternatives>;
+		static constexpr std::uint8_t tag_v = static_cast<std::uint8_t>( meta::index_of_v<T, ptr_alternatives> );
 
 	public:
 		/// @brief The alternative type at the given index.
@@ -47,6 +55,7 @@ namespace mclo
 		/// @brief Constructs holding @p ptr, deducing the active alternative from @p T.
 		/// @param ptr The pointer to store. @p T must appear in @p Ts.
 		template <typename T>
+			requires( meta::count_v<T, ptr_alternatives> >= 1 )
 		explicit pointer_variant( T* const ptr ) noexcept
 			: m_ptr( ptr, tag_v<T> )
 		{
@@ -56,17 +65,16 @@ namespace mclo
 		/// @param ptr The pointer to store; its type must match the alternative at @p Index.
 		template <typename T, std::size_t Index>
 		explicit pointer_variant( std::in_place_index_t<Index>, T* const ptr ) noexcept
-			: m_ptr( ptr, Index )
+			: m_ptr( ptr, static_cast<std::uint8_t>( Index ) )
 		{
 			static_assert( Index < size, "Index out of range of alternatives" );
-			static_assert(
-				std::is_same_v<std::decay_t<T>, alternative_t<Index>>, "Type at index is not type of the pointer"
-			);
+			static_assert( std::is_same_v<T, alternative_t<Index>>, "Type at index is not type of the pointer" );
 		}
 
 		/// @brief Stores @p ptr, switching the active alternative to @p T.
 		/// @param ptr The pointer to store. @p T must appear in @p Ts.
 		template <typename T>
+			requires( meta::count_v<T, ptr_alternatives> >= 1 )
 		pointer_variant& operator=( T* const ptr ) noexcept
 		{
 			emplace( ptr );
@@ -82,7 +90,7 @@ namespace mclo
 		/// @brief Returns true if @p T is the currently active alternative.
 		/// @details @p T must appear in @p Ts exactly once.
 		template <typename T>
-		[[nodiscard]] bool holds_alternative() const noexcept
+		[[nodiscard]] constexpr bool holds_alternative() const noexcept
 		{
 			static_assert(
 				meta::count_v<T, ptr_alternatives> == 1,
@@ -94,9 +102,25 @@ namespace mclo
 		/// @brief Stores @p ptr, switching the active alternative to @p T.
 		/// @param ptr The pointer to store. @p T must appear in @p Ts.
 		template <typename T>
+			requires( meta::count_v<T, ptr_alternatives> >= 1 )
 		void emplace( T* const ptr ) noexcept
 		{
 			m_ptr.reset( ptr, tag_v<T> );
+		}
+
+		/// @brief Stores @p ptr as the alternative at the explicit @p Index.
+		/// @param ptr The pointer to store; its type must match the alternative at @p Index.
+		template <std::size_t Index>
+		void emplace( alternative_t<Index>* const ptr ) noexcept
+		{
+			static_assert( Index < size, "Index out of range of alternatives" );
+			m_ptr.reset( ptr, static_cast<std::uint8_t>( Index ) );
+		}
+
+		/// @brief Returns true if the stored pointer is non-null.
+		[[nodiscard]] constexpr explicit operator bool() const noexcept
+		{
+			return static_cast<bool>( m_ptr );
 		}
 
 		/// @brief Returns the stored pointer as a raw @c void* without checking the active alternative.
@@ -120,7 +144,7 @@ namespace mclo
 				meta::count_v<T, ptr_alternatives> == 1,
 				"Type based get is only valid to use if T appears in the alternative types exactly once"
 			);
-			MCLO_DEBUG_ASSERT( index() == tag_v<T>, "Variant does not currently hold altnerative" );
+			MCLO_DEBUG_ASSERT( index() == tag_v<T>, "Variant does not currently hold alternative" );
 			return cast_to<T>( get_raw() );
 		}
 		/// @brief Returns the stored pointer as a @c const T*.
@@ -133,7 +157,7 @@ namespace mclo
 				meta::count_v<T, ptr_alternatives> == 1,
 				"Type based get is only valid to use if T appears in the alternative types exactly once"
 			);
-			MCLO_DEBUG_ASSERT( index() == tag_v<T>, "Variant does not currently hold altnerative" );
+			MCLO_DEBUG_ASSERT( index() == tag_v<T>, "Variant does not currently hold alternative" );
 			return cast_to<const T>( get_raw() );
 		}
 
@@ -143,7 +167,7 @@ namespace mclo
 		[[nodiscard]] alternative_t<Index>* get() noexcept
 		{
 			static_assert( Index < size, "Index out of range of alternatives" );
-			MCLO_DEBUG_ASSERT( index() == Index, "Variant does not currently hold altnerative" );
+			MCLO_DEBUG_ASSERT( index() == Index, "Variant does not currently hold alternative" );
 			return cast_to<alternative_t<Index>>( get_raw() );
 		}
 		/// @brief Returns the stored pointer as a const pointer to the alternative type at @p Index.
@@ -152,50 +176,115 @@ namespace mclo
 		[[nodiscard]] const alternative_t<Index>* get() const noexcept
 		{
 			static_assert( Index < size, "Index out of range of alternatives" );
-			MCLO_DEBUG_ASSERT( index() == Index, "Variant does not currently hold altnerative" );
+			MCLO_DEBUG_ASSERT( index() == Index, "Variant does not currently hold alternative" );
 			return cast_to<const alternative_t<Index>>( get_raw() );
+		}
+
+		/// @brief Returns the stored pointer as a @c T* if @p T is active, otherwise @c nullptr.
+		/// @details @p T must appear in @p Ts exactly once.
+		template <typename T>
+		[[nodiscard]] T* get_if() noexcept
+		{
+			static_assert(
+				meta::count_v<T, ptr_alternatives> == 1,
+				"Type based get_if is only valid to use if T appears in the alternative types exactly once"
+			);
+			return index() == tag_v<T> ? cast_to<T>( get_raw() ) : nullptr;
+		}
+		/// @brief Returns the stored pointer as a @c const T* if @p T is active, otherwise @c nullptr.
+		/// @details @p T must appear in @p Ts exactly once.
+		template <typename T>
+		[[nodiscard]] const T* get_if() const noexcept
+		{
+			static_assert(
+				meta::count_v<T, ptr_alternatives> == 1,
+				"Type based get_if is only valid to use if T appears in the alternative types exactly once"
+			);
+			return index() == tag_v<T> ? cast_to<const T>( get_raw() ) : nullptr;
+		}
+
+		/// @brief Returns the stored pointer at @p Index if active, otherwise @c nullptr.
+		template <std::size_t Index>
+		[[nodiscard]] alternative_t<Index>* get_if() noexcept
+		{
+			static_assert( Index < size, "Index out of range of alternatives" );
+			return index() == Index ? cast_to<alternative_t<Index>>( get_raw() ) : nullptr;
+		}
+		/// @brief Returns a const pointer to the alternative at @p Index if active, otherwise @c nullptr.
+		template <std::size_t Index>
+		[[nodiscard]] const alternative_t<Index>* get_if() const noexcept
+		{
+			static_assert( Index < size, "Index out of range of alternatives" );
+			return index() == Index ? cast_to<const alternative_t<Index>>( get_raw() ) : nullptr;
 		}
 
 		/// @brief Invokes @p func with the stored pointer typed as the active alternative.
 		/// @param func A callable accepting a pointer to any of the alternative types.
 		/// @return The result of invoking @p func on the active alternative.
 		template <typename Func>
-		decltype( auto ) visit( Func&& func )
+			requires( std::invocable<Func, Ts*> && ... )
+		decltype( auto ) visit( Func&& func ) noexcept( ( std::is_nothrow_invocable_v<Func, Ts*> && ... ) )
 		{
-			static constexpr std::array func_table{ &dispatch<Ts, Func>... };
+			constexpr bool is_nothrow = ( std::is_nothrow_invocable_v<Func, Ts*> && ... );
+			using return_type = std::invoke_result_t<Func, alternative_t<0>*>;
+			static_assert(
+				( std::same_as<return_type, std::invoke_result_t<Func, Ts*>> && ... ),
+				"Visitor must return the same type for all alternatives"
+			);
+			using dispatch_fn = return_type ( * )( Func&&, const void* ) noexcept( is_nothrow );
+			static constexpr std::array<dispatch_fn, size> func_table{
+				&dispatch<is_nothrow, return_type, Ts, Func>...
+			};
 			return std::invoke( func_table[ index() ], std::forward<Func>( func ), get_raw() );
 		}
 		/// @brief Invokes @p func with the stored pointer typed as a const pointer to the active alternative.
 		/// @param func A callable accepting a const pointer to any of the alternative types.
 		/// @return The result of invoking @p func on the active alternative.
 		template <typename Func>
-		decltype( auto ) visit( Func&& func ) const
+			requires( std::invocable<Func, const Ts*> && ... )
+		decltype( auto ) visit( Func&& func ) const noexcept( ( std::is_nothrow_invocable_v<Func, const Ts*> && ... ) )
 		{
-			static constexpr std::array func_table{ &dispatch<const Ts, Func>... };
+			constexpr bool is_nothrow = ( std::is_nothrow_invocable_v<Func, const Ts*> && ... );
+			using return_type = std::invoke_result_t<Func, const alternative_t<0>*>;
+			static_assert(
+				( std::same_as<return_type, std::invoke_result_t<Func, const Ts*>> && ... ),
+				"Visitor must return the same type for all alternatives"
+			);
+			using dispatch_fn = return_type ( * )( Func&&, const void* ) noexcept( is_nothrow );
+			static constexpr std::array<dispatch_fn, size> func_table{
+				&dispatch<is_nothrow, return_type, const Ts, Func>...
+			};
 			return std::invoke( func_table[ index() ], std::forward<Func>( func ), get_raw() );
 		}
 
+		/// @brief Compares two variants for equality of both active alternative index and stored pointer.
+		[[nodiscard]] friend constexpr bool operator==(
+			const pointer_variant& lhs, const pointer_variant& rhs
+		) noexcept = default;
+
 		/// @brief Swaps the contents with another variant.
-		void swap( pointer_variant& other ) noexcept
+		constexpr void swap( pointer_variant& other ) noexcept
 		{
 			m_ptr.swap( other.m_ptr );
 		}
 
 		/// @brief Swaps two variants.
-		friend void swap( pointer_variant& lhs, pointer_variant& rhs ) noexcept
+		friend constexpr void swap( pointer_variant& lhs, pointer_variant& rhs ) noexcept
 		{
 			lhs.swap( rhs );
 		}
 
 	private:
+		friend struct std::hash<pointer_variant>;
+
 		template <typename T>
 		[[nodiscard]] static constexpr T* cast_to( const void* ptr ) noexcept
 		{
 			return const_cast<T*>( static_cast<std::add_const_t<T>*>( ptr ) );
 		}
 
-		template <typename T, typename Func>
-		static constexpr std::invoke_result_t<Func, T*> dispatch( Func&& func, const void* const ptr )
+		template <bool IsNothrow, typename Return, typename T, typename Func>
+		static constexpr Return dispatch( Func&& func, const void* const ptr ) noexcept( IsNothrow )
 		{
 			return std::invoke( std::forward<Func>( func ), cast_to<T>( ptr ) );
 		}
@@ -203,3 +292,12 @@ namespace mclo
 		ptr_type m_ptr;
 	};
 }
+
+template <typename... Ts>
+struct std::hash<mclo::pointer_variant<Ts...>>
+{
+	[[nodiscard]] std::size_t operator()( const mclo::pointer_variant<Ts...>& variant ) const noexcept
+	{
+		return std::hash<typename mclo::pointer_variant<Ts...>::ptr_type>{}( variant.m_ptr );
+	}
+};

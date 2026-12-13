@@ -1,15 +1,26 @@
 #pragma once
 
+#include "mclo/debug/assert.hpp"
+#include "mclo/memory/detail/allocator_traits.hpp"
+#include "mclo/numeric/align.hpp"
+#include "mclo/numeric/math.hpp"
+#include "mclo/platform/attributes.hpp"
+#include "mclo/utility/synth_three_way.hpp"
+
+#include <algorithm>
+#include <compare>
 #include <concepts>
 #include <cstddef>
+#include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <ranges>
-
-#include <mclo/debug/assert.hpp>
-#include <mclo/numeric/align.hpp>
-#include <mclo/numeric/math.hpp>
-#include <mclo/platform/attributes.hpp>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -64,28 +75,59 @@ namespace mclo
 		using reference = T&;
 		/// @brief Reference to a const element.
 		using const_reference = const T&;
+		/// @brief Random-access iterator over elements.
+		using iterator = T*;
+		/// @brief Random-access const iterator over elements.
+		using const_iterator = const T*;
+		/// @brief Reverse iterator over elements.
+		using reverse_iterator = std::reverse_iterator<iterator>;
+		/// @brief Reverse const iterator over elements.
+		using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 		/// @brief The allocator type.
 		using allocator_type = Allocator;
 
 		/// @brief Constructs an empty array with no allocation.
-		flexible_array() = default;
-
-		/// @brief Constructs an array of @p size default-constructed elements.
-		/// @param size The number of elements to allocate and value-initialise.
-		/// @param allocator The allocator to use.
-		explicit flexible_array( const Size size, const Allocator& allocator = Allocator() )
-			: m_allocator( allocator )
-		{
-			if ( size > 0 )
-			{
-				allocate_header( size );
-				std::uninitialized_default_construct_n( element_data(), size );
-			}
-		}
+		flexible_array() noexcept( std::is_nothrow_default_constructible_v<Allocator> ) = default;
 
 		/// @brief Constructs an empty array using @p allocator, performing no allocation.
 		explicit flexible_array( const Allocator& allocator ) noexcept
 			: m_allocator( allocator )
+		{
+		}
+
+		/// @brief Constructs an array of @p size value-initialised elements.
+		/// @param size The number of elements to allocate and value-initialise.
+		/// @param allocator The allocator to use.
+		explicit flexible_array( const Size size, const Allocator& allocator = Allocator() )
+			requires std::constructible_from<T>
+			: m_allocator( allocator )
+		{
+			if ( size > 0 )
+			{
+				m_header = allocate_and_default_construct( m_allocator, size );
+			}
+		}
+
+		/// @brief Constructs an array of @p size copies of @p value.
+		/// @param size The number of elements to allocate and copy-construct.
+		/// @param value The value to copy into each element.
+		/// @param allocator The allocator to use.
+		flexible_array( const Size size, const T& value, const Allocator& allocator = Allocator() )
+			requires std::constructible_from<T, const T&>
+			: m_allocator( allocator )
+		{
+			if ( size > 0 )
+			{
+				m_header = allocate_and_fill( m_allocator, size, value );
+			}
+		}
+
+		/// @brief Constructs from an initializer list of elements.
+		/// @param init The initializer list to copy elements from.
+		/// @param allocator The allocator to use.
+		flexible_array( const std::initializer_list<T> init, const Allocator& allocator = Allocator() )
+			requires std::constructible_from<T, const T&>
+			: flexible_array( init.begin(), init.end(), allocator )
 		{
 		}
 
@@ -98,11 +140,12 @@ namespace mclo
 		flexible_array( It first, Sentinel last, const Allocator& allocator = Allocator() )
 			: m_allocator( allocator )
 		{
-			const Size count = static_cast<Size>( std::distance( first, last ) );
-			if ( count > 0 )
+			const auto dist = std::ranges::distance( first, last );
+			MCLO_DEBUG_ASSERT( dist >= 0, "Invalid negative iterator range distance" );
+			if ( dist > 0 )
 			{
-				allocate_header( count );
-				std::uninitialized_copy( first, last, element_data() );
+				const auto count = checked_size( static_cast<std::size_t>( dist ) );
+				m_header = allocate_and_copy( m_allocator, count, first );
 			}
 		}
 
@@ -113,74 +156,126 @@ namespace mclo
 			requires( !std::same_as<std::remove_cvref_t<Range>, flexible_array> )
 			&& std::constructible_from<T, std::ranges::range_reference_t<Range>>
 		flexible_array( Range&& range, const Allocator& allocator = Allocator() )
-			: m_allocator( allocator )
+			: flexible_array( std::ranges::begin( range ), std::ranges::end( range ), allocator )
 		{
-			const Size count = static_cast<Size>( std::ranges::distance( range ) );
-			if ( count > 0 )
-			{
-				allocate_header( count );
-				std::ranges::uninitialized_copy(
-					range, std::ranges::subrange( element_data(), element_data() + count )
-				);
-			}
 		}
 
 		/// @brief Copy constructor. Copies @p other's elements into a new allocation.
 		flexible_array( const flexible_array& other )
-			: m_allocator( alloc_traits::select_on_container_copy_construction( other.m_allocator ) )
+			: flexible_array( other, alloc_traits::select_on_container_copy_construction( other.m_allocator ) )
+		{
+		}
+
+		/// @brief Allocator-extended copy constructor.
+		/// @param other The array to copy from.
+		/// @param allocator The allocator to use.
+		flexible_array( const flexible_array& other, const Allocator& allocator )
+			: m_allocator( allocator )
 		{
 			const Size count = other.size();
 			if ( count > 0 )
 			{
-				allocate_header( count );
-				std::uninitialized_copy_n( other.element_data(), count, element_data() );
+				m_header = allocate_and_copy( m_allocator, count, other.element_data() );
 			}
 		}
 
-		/// @brief Copy assignment. Replaces contents with a copy of @p other's elements.
-		flexible_array& operator=( const flexible_array& other )
+		/// @brief Move constructor. Takes over @p other's allocation, leaving it empty.
+		flexible_array( flexible_array&& other ) noexcept
+			: m_header( std::exchange( other.m_header, nullptr ) )
+			, m_allocator( std::move( other.m_allocator ) )
 		{
-			if ( this != &other )
+		}
+
+		/// @brief Allocator-extended move constructor.
+		/// @details Steals @p other's allocation when allocators compare equal; otherwise moves elements into a new
+		/// allocation using @p allocator.
+		/// @param other The array to move from.
+		/// @param allocator The allocator to use.
+		flexible_array( flexible_array&& other, const Allocator& allocator ) noexcept(
+			alloc_traits::is_always_equal::value
+		)
+			: m_allocator( allocator )
+		{
+			if constexpr ( alloc_traits::is_always_equal::value )
 			{
-				delete_all();
-				if constexpr ( alloc_traits::propagate_on_container_copy_assignment::value )
-				{
-					m_allocator = other.m_allocator;
-				}
+				m_header = std::exchange( other.m_header, nullptr );
+			}
+			else if ( m_allocator == other.m_allocator )
+			{
+				m_header = std::exchange( other.m_header, nullptr );
+			}
+			else
+			{
 				const Size count = other.size();
 				if ( count > 0 )
 				{
-					allocate_header( count );
-					std::uninitialized_copy_n( other.element_data(), count, element_data() );
+					m_header = allocate_and_move( m_allocator, count, other.element_data() );
+					other.delete_all();
+				}
+			}
+		}
+
+		/// @brief Copy assignment. Replaces contents with a copy of @p other's elements (strong exception guarantee).
+		flexible_array& operator=( const flexible_array& other )
+		{
+			if ( this != std::addressof( other ) )
+			{
+				constexpr bool update_alloc = alloc_traits::propagate_on_container_copy_assignment::value;
+				const Size count = other.size();
+
+				if constexpr ( update_alloc )
+				{
+					Allocator new_alloc = other.m_allocator;
+					header_type* const new_header =
+						count > 0 ? allocate_and_copy( new_alloc, count, other.element_data() ) : nullptr;
+					delete_all();
+					m_allocator = std::move( new_alloc );
+					m_header = new_header;
+				}
+				else
+				{
+					header_type* const new_header =
+						count > 0 ? allocate_and_copy( m_allocator, count, other.element_data() ) : nullptr;
+					delete_all();
+					m_header = new_header;
 				}
 			}
 			return *this;
 		}
 
-		/// @brief Move constructor. Takes over @p other's allocation, leaving it empty.
-		flexible_array( flexible_array&& other ) noexcept
-			: m_allocator( std::move( other.m_allocator ) )
-			, m_header( std::exchange( other.m_header, nullptr ) )
+		/// @brief Move assignment. Transfers ownership when allocators are compatible, or element-wise moves otherwise.
+		flexible_array& operator=( flexible_array&& other ) noexcept(
+			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
+		)
 		{
-		}
-
-		/// @brief Move assignment. Takes over @p other's allocation, leaving it empty.
-		flexible_array& operator=( flexible_array&& other ) noexcept
-		{
-			if ( this != &other )
+			if ( this != std::addressof( other ) )
 			{
-				delete_all();
-				if constexpr ( alloc_traits::propagate_on_container_move_assignment::value )
+				constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
+				if constexpr ( update_alloc )
 				{
+					delete_all();
 					m_allocator = std::move( other.m_allocator );
+					m_header = std::exchange( other.m_header, nullptr );
+				}
+				else if constexpr ( alloc_traits::is_always_equal::value )
+				{
+					delete_all();
+					m_header = std::exchange( other.m_header, nullptr );
+				}
+				else if ( m_allocator == other.m_allocator )
+				{
+					delete_all();
+					m_header = std::exchange( other.m_header, nullptr );
 				}
 				else
 				{
-					MCLO_DEBUG_ASSERT(
-						m_allocator == other.m_allocator, "Containers incompatible for move assignment"
-					);
+					const Size count = other.size();
+					header_type* const new_header =
+						count > 0 ? allocate_and_move( m_allocator, count, other.element_data() ) : nullptr;
+					delete_all();
+					other.delete_all();
+					m_header = new_header;
 				}
-				m_header = std::exchange( other.m_header, nullptr );
 			}
 			return *this;
 		}
@@ -203,6 +298,20 @@ namespace mclo
 			return m_header ? m_header->m_size : 0;
 		}
 
+		/// @brief Returns true if the array contains no elements.
+		[[nodiscard]] bool empty() const noexcept
+		{
+			return m_header == nullptr;
+		}
+
+		/// @brief Returns the maximum number of elements this array can hold without overflowing size calculations.
+		[[nodiscard]] static constexpr std::size_t max_size() noexcept
+		{
+			const std::size_t max_bytes = std::numeric_limits<std::size_t>::max() - ( sizeof( aligned_buffer ) - 1 );
+			const std::size_t byte_limited = ( max_bytes - data_offset ) / sizeof( T );
+			return std::min<std::size_t>( std::numeric_limits<Size>::max(), byte_limited );
+		}
+
 		/// @brief Returns a pointer to the elements, or @c nullptr if empty.
 		[[nodiscard]] T* data() noexcept
 		{
@@ -219,22 +328,140 @@ namespace mclo
 		/// @pre @p index must be less than @ref size().
 		[[nodiscard]] reference operator[]( const Size index ) noexcept
 		{
-			MCLO_DEBUG_ASSERT( index < size() );
-			return data()[ index ];
+			MCLO_DEBUG_ASSERT( index < size(), "flexible_array index out of bounds" );
+			return element_data()[ index ];
 		}
 
 		/// @brief Returns a const reference to the element at @p index.
 		/// @pre @p index must be less than @ref size().
 		[[nodiscard]] const_reference operator[]( const Size index ) const noexcept
 		{
-			MCLO_DEBUG_ASSERT( index < size() );
-			return data()[ index ];
+			MCLO_DEBUG_ASSERT( index < size(), "flexible_array index out of bounds" );
+			return element_data()[ index ];
+		}
+
+		/// @brief Returns a reference to the element at @p index with bounds checking.
+		/// @throws std::out_of_range if @p index >= @ref size().
+		[[nodiscard]] reference at( const Size index )
+		{
+			if ( index >= size() )
+			{
+				throw std::out_of_range( "flexible_array::at index out of bounds" );
+			}
+			return element_data()[ index ];
+		}
+
+		/// @brief Returns a const reference to the element at @p index with bounds checking.
+		/// @throws std::out_of_range if @p index >= @ref size().
+		[[nodiscard]] const_reference at( const Size index ) const
+		{
+			if ( index >= size() )
+			{
+				throw std::out_of_range( "flexible_array::at index out of bounds" );
+			}
+			return element_data()[ index ];
+		}
+
+		/// @brief Returns a reference to the first element.
+		/// @pre The array must not be empty.
+		[[nodiscard]] reference front() noexcept
+		{
+			MCLO_DEBUG_ASSERT( !empty(), "Calling front() on empty flexible_array" );
+			return element_data()[ 0 ];
+		}
+
+		/// @brief Returns a const reference to the first element.
+		/// @pre The array must not be empty.
+		[[nodiscard]] const_reference front() const noexcept
+		{
+			MCLO_DEBUG_ASSERT( !empty(), "Calling front() on empty flexible_array" );
+			return element_data()[ 0 ];
+		}
+
+		/// @brief Returns a reference to the last element.
+		/// @pre The array must not be empty.
+		[[nodiscard]] reference back() noexcept
+		{
+			MCLO_DEBUG_ASSERT( !empty(), "Calling back() on empty flexible_array" );
+			return element_data()[ m_header->m_size - 1 ];
+		}
+
+		/// @brief Returns a const reference to the last element.
+		/// @pre The array must not be empty.
+		[[nodiscard]] const_reference back() const noexcept
+		{
+			MCLO_DEBUG_ASSERT( !empty(), "Calling back() on empty flexible_array" );
+			return element_data()[ m_header->m_size - 1 ];
+		}
+
+		/// @brief Returns an iterator to the first element.
+		[[nodiscard]] iterator begin() noexcept
+		{
+			return data();
+		}
+		/// @brief Returns a const iterator to the first element.
+		[[nodiscard]] const_iterator begin() const noexcept
+		{
+			return data();
+		}
+		/// @brief Returns a const iterator to the first element.
+		[[nodiscard]] const_iterator cbegin() const noexcept
+		{
+			return data();
+		}
+
+		/// @brief Returns an iterator past the last element.
+		[[nodiscard]] iterator end() noexcept
+		{
+			return m_header ? element_data() + m_header->m_size : nullptr;
+		}
+		/// @brief Returns a const iterator past the last element.
+		[[nodiscard]] const_iterator end() const noexcept
+		{
+			return m_header ? element_data() + m_header->m_size : nullptr;
+		}
+		/// @brief Returns a const iterator past the last element.
+		[[nodiscard]] const_iterator cend() const noexcept
+		{
+			return end();
+		}
+
+		/// @brief Returns a reverse iterator to the last element.
+		[[nodiscard]] reverse_iterator rbegin() noexcept
+		{
+			return reverse_iterator( end() );
+		}
+		/// @brief Returns a const reverse iterator to the last element.
+		[[nodiscard]] const_reverse_iterator rbegin() const noexcept
+		{
+			return const_reverse_iterator( end() );
+		}
+		/// @brief Returns a const reverse iterator to the last element.
+		[[nodiscard]] const_reverse_iterator crbegin() const noexcept
+		{
+			return const_reverse_iterator( end() );
+		}
+
+		/// @brief Returns a reverse iterator before the first element.
+		[[nodiscard]] reverse_iterator rend() noexcept
+		{
+			return reverse_iterator( begin() );
+		}
+		/// @brief Returns a const reverse iterator before the first element.
+		[[nodiscard]] const_reverse_iterator rend() const noexcept
+		{
+			return const_reverse_iterator( begin() );
+		}
+		/// @brief Returns a const reverse iterator before the first element.
+		[[nodiscard]] const_reverse_iterator crend() const noexcept
+		{
+			return const_reverse_iterator( begin() );
 		}
 
 		/// @brief Swaps the contents with @p other.
 		void swap( flexible_array& other ) noexcept
 		{
-			if ( this == &other )
+			if ( this == std::addressof( other ) )
 			{
 				return;
 			}
@@ -243,7 +470,7 @@ namespace mclo
 			{
 				swap( m_allocator, other.m_allocator );
 			}
-			else
+			else if constexpr ( !alloc_traits::is_always_equal::value )
 			{
 				MCLO_DEBUG_ASSERT( m_allocator == other.m_allocator, "Containers incompatible for swap" );
 			}
@@ -256,44 +483,209 @@ namespace mclo
 			lhs.swap( rhs );
 		}
 
+		/// @brief Compares two arrays element-wise for equality.
+		[[nodiscard]] friend bool operator==( const flexible_array& lhs, const flexible_array& rhs ) noexcept(
+			noexcept( std::declval<const T&>() == std::declval<const T&>() )
+		)
+			requires std::equality_comparable<T>
+		{
+			return std::ranges::equal( lhs, rhs );
+		}
+
+		/// @brief Lexicographically compares two arrays.
+		[[nodiscard]] friend auto operator<=>( const flexible_array& lhs, const flexible_array& rhs ) noexcept(
+			noexcept( mclo::synth_three_way{}( std::declval<const T&>(), std::declval<const T&>() ) )
+		)
+			requires requires( const T& a, const T& b ) { mclo::synth_three_way{}( a, b ); }
+		{
+			return std::lexicographical_compare_three_way(
+				lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), mclo::synth_three_way{}
+			);
+		}
+
 	private:
+		struct allocation_guard
+		{
+			Allocator& m_alloc;
+			header_type* m_header = nullptr;
+			Size m_constructed = 0;
+
+			allocation_guard( Allocator& alloc, const Size size )
+				: m_alloc( alloc )
+			{
+				if ( static_cast<std::size_t>( size ) > max_size() )
+				{
+					throw std::bad_array_new_length();
+				}
+				buffer_allocator buf_alloc( m_alloc );
+				aligned_buffer* const memory = buffer_alloc_traits::allocate( buf_alloc, total_buffer_count( size ) );
+				m_header = new ( memory ) header_type{ size };
+			}
+
+			allocation_guard( const allocation_guard& ) = delete;
+			allocation_guard& operator=( const allocation_guard& ) = delete;
+
+			~allocation_guard()
+			{
+				if ( m_header )
+				{
+					if constexpr ( !detail::allocator_can_skip_destroy<Allocator, T> )
+					{
+						T* const elements = element_data_for( m_header );
+						for ( Size index = m_constructed; index > 0; --index )
+						{
+							alloc_traits::destroy( m_alloc, elements + ( index - 1 ) );
+						}
+					}
+					const std::size_t count = total_buffer_count( m_header->m_size );
+					std::destroy_at( m_header );
+					buffer_allocator buf_alloc( m_alloc );
+					buffer_alloc_traits::deallocate( buf_alloc, reinterpret_cast<aligned_buffer*>( m_header ), count );
+				}
+			}
+
+			[[nodiscard]] T* elements() noexcept
+			{
+				return element_data_for( m_header );
+			}
+
+			[[nodiscard]] header_type* release() noexcept
+			{
+				return std::exchange( m_header, nullptr );
+			}
+		};
+
+		[[nodiscard]] static Size checked_size( const std::size_t count )
+		{
+			if ( count > max_size() )
+			{
+				throw std::bad_array_new_length();
+			}
+			return static_cast<Size>( count );
+		}
+
+		[[nodiscard]] static T* element_data_for( header_type* const header ) noexcept
+		{
+			return std::launder( reinterpret_cast<T*>( reinterpret_cast<std::byte*>( header ) + data_offset ) );
+		}
+
+		[[nodiscard]] static const T* element_data_for( const header_type* const header ) noexcept
+		{
+			return std::launder(
+				reinterpret_cast<const T*>( reinterpret_cast<const std::byte*>( header ) + data_offset )
+			);
+		}
+
 		[[nodiscard]] T* element_data() noexcept
 		{
-			return std::launder( reinterpret_cast<T*>( reinterpret_cast<std::byte*>( m_header ) + data_offset ) );
+			return element_data_for( m_header );
 		}
 
 		[[nodiscard]] const T* element_data() const noexcept
 		{
-			return std::launder(
-				reinterpret_cast<const T*>( reinterpret_cast<const std::byte*>( m_header ) + data_offset )
-			);
+			return element_data_for( m_header );
 		}
 
 		[[nodiscard]] static constexpr std::size_t total_buffer_count( const Size size ) noexcept
 		{
-			const std::size_t total_bytes = data_offset + ( sizeof( T ) * size );
+			const std::size_t total_bytes = data_offset + ( sizeof( T ) * static_cast<std::size_t>( size ) );
 			return mclo::ceil_divide( total_bytes, sizeof( aligned_buffer ) );
 		}
 
-		void allocate_header( const Size size )
+		[[nodiscard]] static header_type* allocate_and_default_construct( Allocator& alloc, const Size size )
 		{
-			buffer_allocator alloc( m_allocator );
-			aligned_buffer* const memory = buffer_alloc_traits::allocate( alloc, total_buffer_count( size ) );
-			m_header = new ( memory ) header_type( size );
+			allocation_guard guard( alloc, size );
+			T* const elements = guard.elements();
+			if constexpr ( detail::allocator_has_default_construct<Allocator, T> )
+			{
+				std::uninitialized_value_construct_n( elements, size );
+			}
+			else
+			{
+				for ( Size index = 0; index < size; ++index )
+				{
+					alloc_traits::construct( alloc, elements + index );
+					++guard.m_constructed;
+				}
+			}
+			return guard.release();
+		}
+
+		[[nodiscard]] static header_type* allocate_and_fill( Allocator& alloc, const Size size, const T& value )
+		{
+			allocation_guard guard( alloc, size );
+			T* const elements = guard.elements();
+			if constexpr ( detail::allocator_has_default_construct<Allocator, T, const T&> )
+			{
+				std::uninitialized_fill_n( elements, size, value );
+			}
+			else
+			{
+				for ( Size index = 0; index < size; ++index )
+				{
+					alloc_traits::construct( alloc, elements + index, value );
+					++guard.m_constructed;
+				}
+			}
+			return guard.release();
+		}
+
+		template <typename It>
+		[[nodiscard]] static header_type* allocate_and_copy( Allocator& alloc, const Size size, It first )
+		{
+			allocation_guard guard( alloc, size );
+			T* const elements = guard.elements();
+			if constexpr ( detail::allocator_has_default_construct<Allocator, T, decltype( *first )> )
+			{
+				std::uninitialized_copy_n( first, size, elements );
+			}
+			else
+			{
+				for ( Size index = 0; index < size; ++index, ++first )
+				{
+					alloc_traits::construct( alloc, elements + index, *first );
+					++guard.m_constructed;
+				}
+			}
+			return guard.release();
+		}
+
+		[[nodiscard]] static header_type* allocate_and_move( Allocator& alloc, const Size size, T* const source )
+		{
+			allocation_guard guard( alloc, size );
+			T* const elements = guard.elements();
+			if constexpr ( detail::allocator_has_default_construct<Allocator, T, T&&> )
+			{
+				std::uninitialized_move_n( source, size, elements );
+			}
+			else
+			{
+				for ( Size index = 0; index < size; ++index )
+				{
+					alloc_traits::construct( alloc, elements + index, std::move( source[ index ] ) );
+					++guard.m_constructed;
+				}
+			}
+			return guard.release();
 		}
 
 		void delete_all() noexcept
 		{
-			if ( !m_header )
+			if ( header_type* const header = std::exchange( m_header, nullptr ) )
 			{
-				return;
+				if constexpr ( !detail::allocator_can_skip_destroy<Allocator, T> )
+				{
+					T* const elements = element_data_for( header );
+					for ( Size index = header->m_size; index > 0; --index )
+					{
+						alloc_traits::destroy( m_allocator, elements + ( index - 1 ) );
+					}
+				}
+				const std::size_t count = total_buffer_count( header->m_size );
+				std::destroy_at( header );
+				buffer_allocator alloc( m_allocator );
+				buffer_alloc_traits::deallocate( alloc, reinterpret_cast<aligned_buffer*>( header ), count );
 			}
-			std::destroy_n( element_data(), m_header->m_size );
-			const std::size_t count = total_buffer_count( m_header->m_size );
-			std::destroy_at( m_header );
-			buffer_allocator alloc( m_allocator );
-			buffer_alloc_traits::deallocate( alloc, reinterpret_cast<aligned_buffer*>( m_header ), count );
-			m_header = nullptr;
 		}
 
 		static constexpr std::size_t data_offset = mclo::align_up( sizeof( header_type ), alignof( T ) );
@@ -301,4 +693,10 @@ namespace mclo
 		header_type* m_header = nullptr;
 		MCLO_NO_UNIQUE_ADDRESS Allocator m_allocator;
 	};
+
+	namespace pmr
+	{
+		template <typename T, std::unsigned_integral Size = std::size_t>
+		using flexible_array = mclo::flexible_array<T, Size, std::pmr::polymorphic_allocator<T>>;
+	}
 }

@@ -4,6 +4,7 @@
 
 #include "mclo/allocator/arena_allocator.hpp"
 
+#include <limits>
 #include <string>
 
 namespace
@@ -772,3 +773,73 @@ static_assert( std::is_copy_constructible_v<mclo::copy_on_write<int>> );
 static_assert( std::is_copy_assignable_v<mclo::copy_on_write<int>> );
 static_assert( std::is_nothrow_move_constructible_v<mclo::copy_on_write<int>> );
 static_assert( std::is_nothrow_move_assignable_v<mclo::copy_on_write<int>> );
+
+TEST_CASE( "copy_on_write holding NaN, compare identical storage, returns false and unordered", "[copy_on_write]" )
+{
+	const mclo::copy_on_write<double> cow( std::numeric_limits<double>::quiet_NaN() );
+	const mclo::copy_on_write<double> shared = cow;
+
+	CHECK( cow.identical_to( shared ) );
+	CHECK_FALSE( cow == shared );
+	CHECK( ( cow <=> shared ) == std::partial_ordering::unordered );
+}
+
+TEST_CASE(
+	"copy_on_write of different value types, equality and three-way comparison, resolve unambiguously",
+	"[copy_on_write]"
+)
+{
+	const mclo::copy_on_write<int> a( 10 );
+	const mclo::copy_on_write<long> b( 10L );
+	const mclo::copy_on_write<long> c( 20L );
+
+	CHECK( a == b );
+	CHECK_FALSE( a == c );
+	CHECK( ( a <=> c ) == std::strong_ordering::less );
+}
+
+TEST_CASE( "copy_on_write holding less-only type, three-way comparison, synthesizes weak ordering", "[copy_on_write]" )
+{
+	struct less_only
+	{
+		int value = 0;
+		bool operator==( const less_only& ) const = default;
+		bool operator<( const less_only& other ) const noexcept
+		{
+			return value < other.value;
+		}
+	};
+
+	const mclo::copy_on_write<less_only> a( std::in_place, 1 );
+	const mclo::copy_on_write<less_only> b( std::in_place, 2 );
+
+	CHECK( ( a <=> b ) == std::weak_ordering::less );
+	CHECK( ( a <=> less_only{ 1 } ) == std::weak_ordering::equivalent );
+}
+
+TEST_CASE( "copy_on_write, modify with member function pointer, invokes via std::invoke", "[copy_on_write]" )
+{
+	mclo::copy_on_write<std::string> cow( std::string( "hello" ) );
+
+	cow.modify( &std::string::clear );
+
+	CHECK( cow->empty() );
+}
+
+TEST_CASE(
+	"shared pmr::copy_on_write with unequal resources, move construct, preserves sibling storage", "[copy_on_write]"
+)
+{
+	std::pmr::monotonic_buffer_resource resource1( 1024 );
+	std::pmr::monotonic_buffer_resource resource2( 1024 );
+	mclo::pmr::copy_on_write<std::string> first(
+		std::allocator_arg, &resource1, std::string( "shared payload string" )
+	);
+	const mclo::pmr::copy_on_write<std::string> sibling( first );
+
+	const mclo::pmr::copy_on_write<std::string> moved( std::allocator_arg, &resource2, std::move( first ) );
+
+	CHECK( first.valueless_after_move() );
+	CHECK( *sibling == "shared payload string" );
+	CHECK( *moved == "shared payload string" );
+}

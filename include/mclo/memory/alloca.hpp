@@ -1,6 +1,15 @@
 #pragma once
 
 #include "mclo/platform/compiler_detection.hpp"
+#include "mclo/platform/os_detection.hpp"
+
+#ifdef MCLO_OS_WINDOWS
+#include <malloc.h>
+#elif defined( MCLO_OS_LINUX ) || defined( MCLO_OS_ANDROID )
+#include <alloca.h>
+#else
+#include <stdlib.h>
+#endif
 
 #ifdef MCLO_COMPILER_MSVC
 #define MCLO_DETAIL_ALLOCA_RAW _alloca

@@ -4,6 +4,10 @@
 
 #include "mclo/allocator/arena_allocator.hpp"
 
+#include <memory>
+#include <optional>
+#include <string>
+
 namespace
 {
 	struct destroy_tracker
@@ -13,6 +17,55 @@ namespace
 		~destroy_tracker()
 		{
 			m_destroyed = true;
+		}
+	};
+
+	struct recursive_node
+	{
+		int value = 0;
+		std::optional<mclo::indirect<recursive_node>> next;
+	};
+
+	struct immovable_value
+	{
+		int value = 0;
+
+		explicit immovable_value( int v )
+			: value( v )
+		{
+		}
+
+		immovable_value( const immovable_value& ) = delete;
+		immovable_value& operator=( const immovable_value& ) = delete;
+		immovable_value( immovable_value&& ) = delete;
+		immovable_value& operator=( immovable_value&& ) = delete;
+	};
+
+	struct copy_only_value
+	{
+		int value = 0;
+
+		explicit copy_only_value( int v )
+			: value( v )
+		{
+		}
+
+		copy_only_value( const copy_only_value& ) = default;
+		copy_only_value& operator=( const copy_only_value& ) = default;
+		copy_only_value( copy_only_value& ) = delete;
+		copy_only_value( copy_only_value&& ) = delete;
+		copy_only_value& operator=( copy_only_value&& ) = delete;
+	};
+
+	struct less_only_value
+	{
+		int value = 0;
+
+		bool operator==( const less_only_value& other ) const = default;
+
+		bool operator<( const less_only_value& other ) const
+		{
+			return value < other.value;
 		}
 	};
 }
@@ -232,4 +285,169 @@ TEST_CASE( "mclo::indirect equality and comparison", "[indirect]" )
 	CHECK( object1 != object2 );
 	CHECK( object1 != object3 );
 	CHECK( object1 != object4 );
+}
+
+TEST_CASE( "recursive indirect, move assign from owned child, takes child without use after free", "[indirect]" )
+{
+	mclo::indirect<recursive_node> root( std::in_place, 1, std::nullopt );
+	root->next.emplace( std::in_place, 2, std::nullopt );
+	root->next->operator->()->next.emplace( std::in_place, 3, std::nullopt );
+
+	root = std::move( *root->next );
+
+	REQUIRE_FALSE( root.valueless_after_move() );
+	CHECK( root->value == 2 );
+	REQUIRE( root->next.has_value() );
+	CHECK( ( **root->next ).value == 3 );
+}
+
+TEST_CASE( "recursive indirect, copy assign from owned child, copies child cleanly", "[indirect]" )
+{
+	mclo::indirect<recursive_node> root( std::in_place, 1, std::nullopt );
+	root->next.emplace( std::in_place, 2, std::nullopt );
+
+	root = *root->next;
+
+	REQUIRE_FALSE( root.valueless_after_move() );
+	CHECK( root->value == 2 );
+	CHECK_FALSE( root->next.has_value() );
+}
+
+TEST_CASE( "move-only indirect, move construct and move assign, transfers ownership", "[indirect]" )
+{
+	mclo::indirect<std::unique_ptr<int>> a( std::make_unique<int>( 10 ) );
+	mclo::indirect<std::unique_ptr<int>> b( std::move( a ) );
+	mclo::indirect<std::unique_ptr<int>> c( std::make_unique<int>( 20 ) );
+
+	c = std::move( b );
+
+	CHECK( a.valueless_after_move() );
+	CHECK( b.valueless_after_move() );
+	REQUIRE_FALSE( c.valueless_after_move() );
+	REQUIRE( *c != nullptr );
+	CHECK( **c == 10 );
+}
+
+TEST_CASE( "immovable indirect, move construct and move assign, transfers ownership", "[indirect]" )
+{
+	mclo::indirect<immovable_value> a( std::in_place, 42 );
+	const immovable_value* const original_addr = a.operator->();
+	mclo::indirect<immovable_value> b( std::move( a ) );
+	mclo::indirect<immovable_value> c( std::in_place, 99 );
+
+	c = std::move( b );
+
+	CHECK( a.valueless_after_move() );
+	CHECK( b.valueless_after_move() );
+	CHECK( c.operator->() == original_addr );
+	CHECK( c->value == 42 );
+}
+
+TEST_CASE( "copy-only indirect, copy construct and copy assign, uses const copy and assigns in place", "[indirect]" )
+{
+	const mclo::indirect<copy_only_value> source( std::in_place, 123 );
+	mclo::indirect<copy_only_value> target( source );
+	const copy_only_value* const target_addr = target.operator->();
+
+	target->value = 456;
+	target = source;
+
+	CHECK( target.operator->() == target_addr );
+	CHECK( target->value == 123 );
+}
+
+TEST_CASE( "indirect value assignment, non-valueless and valueless, updates or constructs value", "[indirect]" )
+{
+	mclo::indirect<int> object( 10 );
+	const int* const addr = object.operator->();
+
+	object = 20;
+
+	CHECK( object.operator->() == addr );
+	CHECK( *object == 20 );
+
+	mclo::indirect<int> moved_to( std::move( object ) );
+	REQUIRE( object.valueless_after_move() );
+
+	object = 30;
+
+	CHECK_FALSE( object.valueless_after_move() );
+	CHECK( *object == 30 );
+	CHECK( *moved_to == 20 );
+}
+
+TEST_CASE( "indirect holding less-only type, three-way comparison, synthesizes weak ordering", "[indirect]" )
+{
+	const mclo::indirect<less_only_value> a( std::in_place, 1 );
+	const mclo::indirect<less_only_value> b( std::in_place, 2 );
+	mclo::indirect<less_only_value> moved_from( std::in_place, 3 );
+	const mclo::indirect<less_only_value> moved_to( std::move( moved_from ) );
+
+	CHECK( ( a <=> b ) == std::weak_ordering::less );
+	CHECK( ( b <=> a ) == std::weak_ordering::greater );
+	CHECK( ( a <=> less_only_value{ 1 } ) == std::weak_ordering::equivalent );
+	CHECK( ( moved_from <=> a ) == std::weak_ordering::less );
+	CHECK( ( moved_from <=> less_only_value{ 1 } ) == std::weak_ordering::less );
+	CHECK( ( moved_to <=> b ) == std::weak_ordering::greater );
+}
+
+TEST_CASE( "indirect rvalue dereference, moves owned value", "[indirect]" )
+{
+	mclo::indirect<std::string> object( std::in_place, "hello world" );
+
+	const std::string extracted = *std::move( object );
+
+	CHECK( extracted == "hello world" );
+	CHECK_FALSE( object.valueless_after_move() );
+}
+
+TEST_CASE( "indirect std::hash, matches underlying value hash", "[indirect]" )
+{
+	mclo::indirect<int> object( 42 );
+	const std::hash<mclo::indirect<int>> hasher{};
+
+	CHECK( hasher( object ) == std::hash<int>{}( 42 ) );
+
+	const mclo::indirect<int> moved_to( std::move( object ) );
+	CHECK( hasher( moved_to ) == std::hash<int>{}( 42 ) );
+	CHECK( object.valueless_after_move() );
+	CHECK( hasher( object ) == hasher( object ) );
+}
+
+TEST_CASE( "indirect of different value types, equality and three-way comparison, resolve unambiguously", "[indirect]" )
+{
+	const mclo::indirect<int> a( 10 );
+	const mclo::indirect<long> b( 10L );
+	const mclo::indirect<long> c( 20L );
+
+	CHECK( a == b );
+	CHECK_FALSE( a == c );
+	CHECK( ( a <=> c ) == std::strong_ordering::less );
+}
+
+TEST_CASE( "indirect of non-comparable type, equality_comparable concept, evaluates to false cleanly", "[indirect]" )
+{
+	struct non_comparable
+	{
+		int x = 0;
+	};
+
+	STATIC_CHECK_FALSE( std::equality_comparable<mclo::indirect<non_comparable>> );
+}
+
+TEST_CASE(
+	"pmr::indirect with unequal resources, copy assign into non-valueless target, reuses existing allocation",
+	"[indirect]"
+)
+{
+	std::pmr::monotonic_buffer_resource resource1( 1024 );
+	std::pmr::monotonic_buffer_resource resource2( 1024 );
+	mclo::pmr::indirect<int> target( std::allocator_arg, &resource1, 10 );
+	const mclo::pmr::indirect<int> source( std::allocator_arg, &resource2, 99 );
+	const int* const original_addr = target.operator->();
+
+	target = source;
+
+	CHECK( target.operator->() == original_addr );
+	CHECK( *target == 99 );
 }

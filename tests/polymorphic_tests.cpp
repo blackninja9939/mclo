@@ -195,3 +195,49 @@ TEST_CASE( "mclo::polymorphic get_allocator", "[polymorphic]" )
 
 	CHECK( object.get_allocator() == std::allocator<abstract_base>{} );
 }
+
+TEST_CASE( "lvalue derived object, construct polymorphic, copies derived value cleanly", "[polymorphic]" )
+{
+	concrete value( 99 );
+
+	const mclo::polymorphic<abstract_base> object( value );
+
+	CHECK( object->get_value() == 99 );
+	CHECK_FALSE( object.valueless_after_move() );
+}
+
+TEST_CASE(
+	"pmr::polymorphic with copy-only derived type and unequal resources, move construct and assign, copies cleanly",
+	"[polymorphic]"
+)
+{
+	struct copy_only_derived : abstract_base
+	{
+		int m_value;
+		explicit copy_only_derived( int v ) noexcept
+			: m_value( v )
+		{
+		}
+		copy_only_derived( const copy_only_derived& ) = default;
+		copy_only_derived( copy_only_derived&& ) = delete;
+		int get_value() const override
+		{
+			return m_value;
+		}
+		void set_value( const int v ) override
+		{
+			m_value = v;
+		}
+	};
+
+	std::pmr::monotonic_buffer_resource resource1( 1024 );
+	std::pmr::monotonic_buffer_resource resource2( 1024 );
+	mclo::pmr::polymorphic<abstract_base> source(
+		std::allocator_arg, &resource1, std::in_place_type<copy_only_derived>, 77
+	);
+
+	mclo::pmr::polymorphic<abstract_base> moved( std::allocator_arg, &resource2, std::move( source ) );
+
+	CHECK( source.valueless_after_move() );
+	CHECK( moved->get_value() == 77 );
+}

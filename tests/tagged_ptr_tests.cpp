@@ -300,3 +300,74 @@ TEMPLATE_LIST_TEST_CASE( "tagged_ptr swap", "[tagged_ptr]", test_types )
 	CHECK( ptr1.tag() == 1 );
 	CHECK( ptr2.tag() == 3 );
 }
+
+TEST_CASE( "tagged_ptr with signed negative int8_t tag, pack and unpack, preserves pointer and tag", "[tagged_ptr]" )
+{
+	auto owned = std::make_unique<int>( 77 );
+	const std::int8_t negative_tag = -1;
+
+	const mclo::tagged_ptr<int, std::int8_t> ptr( owned.get(), negative_tag );
+
+	REQUIRE( ptr );
+	CHECK( ptr.get() == owned.get() );
+	CHECK( *ptr == 77 );
+	CHECK( ptr.tag() == negative_tag );
+}
+
+TEST_CASE( "tagged_ptr with custom alignment, std::hash, hashes packed representation", "[tagged_ptr]" )
+{
+	alignas( 64 ) int value = 12;
+	const mclo::tagged_ptr<int, std::uint8_t, 64> ptr1( &value, 1 );
+	const mclo::tagged_ptr<int, std::uint8_t, 64> ptr2( &value, 2 );
+
+	const std::hash<mclo::tagged_ptr<int, std::uint8_t, 64>> hasher;
+
+	CHECK( hasher( ptr1 ) != hasher( ptr2 ) );
+}
+
+TEST_CASE(
+	"tagged_unique_ptr, move construct and self move assign, transfers ownership and clears source", "[tagged_ptr]"
+)
+{
+	auto ptr = mclo::make_tagged_unique<int, std::uint8_t>(
+		std::piecewise_construct, std::forward_as_tuple( 42 ), std::forward_as_tuple( static_cast<std::uint8_t>( 7 ) )
+	);
+
+	auto moved( std::move( ptr ) );
+
+	CHECK_FALSE( ptr );
+	CHECK( ptr.tag() == 0 );
+	REQUIRE( moved );
+	CHECK( *moved == 42 );
+	CHECK( moved.tag() == 7 );
+
+	auto& self_ref = moved;
+	moved = std::move( self_ref );
+	REQUIRE( moved );
+	CHECK( *moved == 42 );
+	CHECK( moved.tag() == 7 );
+}
+
+TEST_CASE( "tagged_ptr with 3-byte struct tag, pack and unpack, preserves pointer and bytes", "[tagged_ptr]" )
+{
+	struct tag3
+	{
+		std::uint8_t a = 0;
+		std::uint8_t b = 0;
+		std::uint8_t c = 0;
+		constexpr bool operator==( const tag3& ) const noexcept = default;
+	};
+	static_assert( sizeof( tag3 ) == 3 );
+
+	alignas( 8 ) int value = 55;
+	const tag3 expected{ 0xAB, 0xCD, 0x05 };
+	static_assert( mclo::tagged_ptr<int, tag3, 8>::can_store_tag( tag3{ 0xAB, 0xCD, 0x05 } ) );
+	static_assert( !mclo::tagged_ptr<int, tag3, 8>::can_store_tag( tag3{ 0xAB, 0xCD, 0x08 } ) );
+
+	const mclo::tagged_ptr<int, tag3, 8> ptr( &value, expected );
+
+	REQUIRE( ptr );
+	CHECK( ptr.get() == &value );
+	CHECK( *ptr == 55 );
+	CHECK( ptr.tag() == expected );
+}

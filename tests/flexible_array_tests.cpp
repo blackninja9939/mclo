@@ -81,6 +81,82 @@ namespace
 		int value = 0;
 	};
 	MCLO_RESTORE_WARNINGS
+
+	struct throwing_elem
+	{
+		static inline int live = 0;
+		static inline int remaining_before_throw = 0;
+
+		throwing_elem()
+		{
+			if ( remaining_before_throw == 0 )
+			{
+				throw std::runtime_error( "boom" );
+			}
+			--remaining_before_throw;
+			++live;
+		}
+		~throwing_elem()
+		{
+			--live;
+		}
+	};
+
+	struct throwing_copy
+	{
+		static inline int copies_before_throw = 0;
+		int value = 0;
+
+		explicit throwing_copy( int v = 0 ) noexcept
+			: value( v )
+		{
+		}
+		throwing_copy( const throwing_copy& other )
+			: value( other.value )
+		{
+			if ( copies_before_throw == 0 )
+			{
+				throw std::runtime_error( "copy failed" );
+			}
+			--copies_before_throw;
+		}
+	};
+
+	template <typename T>
+	struct counting_destroy_allocator : std::allocator<T>
+	{
+		int* destroy_count = nullptr;
+
+		explicit counting_destroy_allocator( int& counter ) noexcept
+			: destroy_count( &counter )
+		{
+		}
+
+		template <typename U>
+		counting_destroy_allocator( const counting_destroy_allocator<U>& other ) noexcept
+			: destroy_count( other.destroy_count )
+		{
+		}
+
+		template <typename U>
+		struct rebind
+		{
+			using other = counting_destroy_allocator<U>;
+		};
+
+		template <typename U>
+		void destroy( U* ptr ) noexcept
+		{
+			++( *destroy_count );
+			ptr->~U();
+		}
+
+		template <typename U>
+		bool operator==( const counting_destroy_allocator<U>& other ) const noexcept
+		{
+			return destroy_count == other.destroy_count;
+		}
+	};
 }
 
 // Static assertions
@@ -734,4 +810,97 @@ TEST_CASE( "flexible_array destructor on moved from is safe", "[flexible_array]"
 	auto moved = std::move( arr );
 
 	// arr destructor runs on moved-from state, should not crash
+}
+
+TEST_CASE(
+	"flexible_array with throwing element constructor, construct, destroys partial elements without leaking",
+	"[flexible_array]"
+)
+{
+	throwing_elem::live = 0;
+	throwing_elem::remaining_before_throw = 2;
+
+	CHECK_THROWS_AS( ( mclo::flexible_array<throwing_elem>( 5 ) ), std::runtime_error );
+	CHECK( throwing_elem::live == 0 );
+}
+
+TEST_CASE(
+	"flexible_array, throwing copy assignment, preserves original elements (strong guarantee)", "[flexible_array]"
+)
+{
+	mclo::flexible_array<throwing_copy> target( 2 );
+	target[ 0 ].value = 10;
+	target[ 1 ].value = 20;
+	mclo::flexible_array<throwing_copy> source( 3 );
+	source[ 0 ].value = 1;
+	source[ 1 ].value = 2;
+	source[ 2 ].value = 3;
+	throwing_copy::copies_before_throw = 1;
+
+	CHECK_THROWS_AS( target = source, std::runtime_error );
+	REQUIRE( target.size() == 2 );
+	CHECK( target[ 0 ].value == 10 );
+	CHECK( target[ 1 ].value == 20 );
+}
+
+TEST_CASE(
+	"pmr::flexible_array with unequal resources, move construct and move assign, element-wise moves cleanly",
+	"[flexible_array]"
+)
+{
+	std::pmr::monotonic_buffer_resource resource1( 1024 );
+	std::pmr::monotonic_buffer_resource resource2( 1024 );
+	mclo::pmr::flexible_array<int> source( { 10, 20, 30 }, &resource1 );
+
+	mclo::pmr::flexible_array<int> moved_ctor( std::move( source ), &resource2 );
+
+	CHECK( source.empty() );
+	REQUIRE( moved_ctor.size() == 3 );
+	CHECK( moved_ctor[ 0 ] == 10 );
+	CHECK( moved_ctor[ 2 ] == 30 );
+
+	mclo::pmr::flexible_array<int> moved_assign( &resource1 );
+	moved_assign = std::move( moved_ctor );
+
+	CHECK( moved_ctor.empty() );
+	REQUIRE( moved_assign.size() == 3 );
+	CHECK( moved_assign[ 1 ] == 20 );
+}
+
+TEST_CASE(
+	"flexible_array, initializer_list and fill ctors plus container accessors and comparisons, work as expected",
+	"[flexible_array]"
+)
+{
+	const mclo::flexible_array<int> from_init{ 1, 2, 3 };
+	const mclo::flexible_array<int> from_fill( 3, 2 );
+
+	CHECK_FALSE( from_init.empty() );
+	CHECK( from_init.front() == 1 );
+	CHECK( from_init.back() == 3 );
+	CHECK( from_init.at( 1 ) == 2 );
+	CHECK_THROWS_AS( ( void )from_init.at( 3 ), std::out_of_range );
+	CHECK( std::distance( from_init.begin(), from_init.end() ) == 3 );
+	CHECK( *from_init.rbegin() == 3 );
+	CHECK( from_init == mclo::flexible_array<int>{ 1, 2, 3 } );
+	CHECK( from_init < from_fill );
+}
+
+TEST_CASE(
+	"flexible_array with custom destroy allocator and trivial T, destroy, still invokes allocator destroy",
+	"[flexible_array]"
+)
+{
+	static_assert( mclo::detail::allocator_can_skip_destroy<std::allocator<int>, int> );
+	static_assert( mclo::detail::allocator_can_skip_destroy<std::pmr::polymorphic_allocator<int>, int> );
+	static_assert( !mclo::detail::allocator_can_skip_destroy<counting_destroy_allocator<int>, int> );
+
+	int destroy_calls = 0;
+	{
+		const counting_destroy_allocator<int> alloc( destroy_calls );
+		const mclo::flexible_array<int, std::size_t, counting_destroy_allocator<int>> arr( 4, alloc );
+		CHECK( destroy_calls == 0 );
+	}
+
+	CHECK( destroy_calls == 4 );
 }
