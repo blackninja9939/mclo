@@ -81,3 +81,38 @@ auto foo()
 	static constexpr std::size_t ret = hash( i, 4 );
 	return ret;
 }
+
+TEST_CASE( "mph_hash for std::optional, nullopt with different salts, produces distinct hashes", "[mph]" )
+{
+	STATIC_CHECK(
+		mclo::mph_hash<std::optional<int>>{}( std::nullopt, 1 )
+		!= mclo::mph_hash<std::optional<int>>{}( std::nullopt, 2 )
+	);
+}
+
+TEST_CASE(
+	"mph_map with non-default-constructible values and nullopt key, lookup via at and operator[], succeeds", "[mph]"
+)
+{
+	struct non_default_val
+	{
+		int x;
+		constexpr explicit non_default_val( int v ) noexcept
+			: x( v )
+		{
+		}
+	};
+
+	static constexpr mclo::mph_map<std::optional<int>, non_default_val, 4> map{ { {
+		{ std::nullopt, non_default_val{ 0 } },
+		{ 1, non_default_val{ 10 } },
+		{ 2, non_default_val{ 20 } },
+		{ 3, non_default_val{ 30 } },
+	} } };
+
+	STATIC_CHECK_FALSE( map.empty() );
+	STATIC_CHECK( map.contains( std::nullopt ) );
+	STATIC_CHECK( map[ std::nullopt ].x == 0 );
+	STATIC_CHECK( map.at( 2 ).x == 20 );
+	CHECK_THROWS_AS( ( void )map.at( 99 ), std::out_of_range );
+}

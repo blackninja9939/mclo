@@ -18,7 +18,14 @@ namespace mclo
 
 		/// @brief Returns the address of the held value @ref r.
 		/// @return A pointer to @ref r.
-		Reference* operator->()
+		[[nodiscard]] constexpr Reference* operator->() noexcept
+		{
+			return std::addressof( r );
+		}
+
+		/// @brief Returns the const address of the held value @ref r.
+		/// @return A const pointer to @ref r.
+		[[nodiscard]] constexpr const Reference* operator->() const noexcept
 		{
 			return std::addressof( r );
 		}

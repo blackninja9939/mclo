@@ -47,11 +47,11 @@ namespace mclo
 		using base::max_value;
 
 		/// @brief Default construct an empty packed_int_vector
-		packed_int_vector() noexcept = default;
+		constexpr packed_int_vector() noexcept = default;
 
 		/// @brief Construct a packed_int_vector with the given number of zero-initialized virtual elements
 		/// @param size Number of virtual integers to store
-		explicit packed_int_vector( const size_type size )
+		constexpr explicit packed_int_vector( const size_type size )
 			: m_size( size )
 		{
 			m_container.resize( base::required_physical_size( size ) );
@@ -60,7 +60,7 @@ namespace mclo
 		/// @brief Construct a packed_int_vector with the given number of virtual elements filled with a value
 		/// @param size Number of virtual integers to store
 		/// @param value Value to fill each virtual integer with
-		packed_int_vector( const size_type size, const value_type value )
+		constexpr packed_int_vector( const size_type size, const value_type value )
 			: packed_int_vector( size )
 		{
 			this->fill( value );
@@ -68,7 +68,7 @@ namespace mclo
 
 		/// @brief Construct a packed_int_vector from an initializer list of values
 		/// @param init List of values to store
-		packed_int_vector( const std::initializer_list<value_type> init )
+		constexpr packed_int_vector( const std::initializer_list<value_type> init )
 			: packed_int_vector( static_cast<size_type>( init.size() ) )
 		{
 			size_type i = 0;
@@ -80,7 +80,7 @@ namespace mclo
 
 		/// @brief Append a virtual integer to the end
 		/// @param value Value to append
-		void push_back( const value_type value )
+		constexpr void push_back( const value_type value )
 		{
 			MCLO_DEBUG_ASSERT( value <= max_value, "Value exceeds maximum for BitWidth" );
 
@@ -114,38 +114,52 @@ namespace mclo
 		}
 
 		/// @brief Remove the last virtual integer
-		void pop_back() noexcept
+		constexpr void pop_back() noexcept
 		{
 			MCLO_DEBUG_ASSERT( !this->empty(), "Container is empty" );
 			--m_size;
 		}
 
 		/// @brief Get the number of virtual integers that can be held without reallocation
-		[[nodiscard]] size_type capacity() const noexcept
+		[[nodiscard]] constexpr size_type capacity() const noexcept
 		{
-			const auto cap = m_container.capacity();
-			if ( cap <= base::padding )
+			const auto physical_capacity = m_container.capacity();
+			if ( physical_capacity <= base::padding )
 			{
 				return 0;
 			}
-			return static_cast<size_type>(
-				( ( cap - base::padding ) * sizeof( underlying_type ) * CHAR_BIT ) / bit_width
-			);
+			const size_type available = static_cast<size_type>( physical_capacity - base::padding );
+			constexpr size_type bits_per_underlying = sizeof( underlying_type ) * CHAR_BIT;
+			if ( available > std::numeric_limits<size_type>::max() / bits_per_underlying )
+			{
+				return max_size();
+			}
+			return static_cast<size_type>( ( available * bits_per_underlying ) / bit_width );
 		}
 
 		/// @brief Get the maximum number of virtual integers this container could hold
-		[[nodiscard]] size_type max_size() const noexcept
+		[[nodiscard]] constexpr size_type max_size() const noexcept
 		{
-			static constexpr size_type max_virtual_size = std::numeric_limits<size_type>::max() / bit_width;
-			const size_type container_limit = static_cast<size_type>(
-				( m_container.max_size() - base::padding ) * sizeof( underlying_type ) * CHAR_BIT / bit_width
-			);
+			constexpr size_type max_virtual_size = std::numeric_limits<size_type>::max() / bit_width;
+			const size_type container_max = m_container.max_size();
+			if ( container_max <= base::padding )
+			{
+				return 0;
+			}
+			const size_type available_physical = static_cast<size_type>( container_max - base::padding );
+			constexpr size_type bits_per_underlying = sizeof( underlying_type ) * CHAR_BIT;
+			if ( available_physical > std::numeric_limits<size_type>::max() / bits_per_underlying )
+			{
+				return max_virtual_size;
+			}
+			const size_type container_limit =
+				static_cast<size_type>( ( available_physical * bits_per_underlying ) / bit_width );
 			return max_virtual_size < container_limit ? max_virtual_size : container_limit;
 		}
 
 		/// @brief Reserve storage for at least the given number of virtual integers
 		/// @param new_cap Minimum virtual capacity to reserve
-		void reserve( const size_type new_cap )
+		constexpr void reserve( const size_type new_cap )
 		{
 			m_container.reserve( base::required_physical_size( new_cap ) );
 		}
@@ -153,51 +167,89 @@ namespace mclo
 		/// @brief Resize the container to hold the given number of virtual integers
 		/// @details New elements are zero-initialized. Existing elements are preserved.
 		/// @param new_size New number of virtual integers
-		void resize( const size_type new_size )
+		constexpr void resize( const size_type new_size )
 		{
 			MCLO_DEBUG_ASSERT( new_size <= max_size(), "Virtual size exceeds max_size" );
-			if ( new_size > m_size )
+			const size_type old_size = m_size;
+			if ( new_size > old_size )
 			{
-				m_container.resize( base::required_physical_size( new_size ) );
+				const size_type old_physical = m_container.size();
+				const size_type needed_physical = base::required_physical_size( new_size );
+				if ( needed_physical > old_physical )
+				{
+					m_container.resize( needed_physical );
+				}
+				m_size = new_size;
+
+				// Zero any newly exposed slots that may still contain stale bits from a prior shrink/clear/pop_back.
+				if ( old_physical > 0 )
+				{
+					constexpr size_type bits_per_underlying = sizeof( underlying_type ) * CHAR_BIT;
+					const size_type dirty_limit =
+						old_physical > ( std::numeric_limits<size_type>::max() / bits_per_underlying )
+						? new_size
+						: std::min(
+							  new_size, static_cast<size_type>( ( old_physical * bits_per_underlying ) / bit_width )
+						  );
+					for ( size_type i = old_size; i < dirty_limit; ++i )
+					{
+						this->set( i, value_type{ 0 } );
+					}
+				}
 			}
-			m_size = new_size;
+			else
+			{
+				m_size = new_size;
+			}
 		}
 
 		/// @brief Resize the container filling new elements with the given value
 		/// @param new_size New number of virtual integers
 		/// @param value Value to fill new elements with
-		void resize( const size_type new_size, const value_type value )
+		constexpr void resize( const size_type new_size, const value_type value )
 		{
+			MCLO_DEBUG_ASSERT( new_size <= max_size(), "Virtual size exceeds max_size" );
 			const size_type old_size = m_size;
-			resize( new_size );
-
-			for ( size_type i = old_size; i < m_size; ++i )
+			if ( new_size > old_size )
 			{
-				this->set( i, value );
+				const size_type needed_physical = base::required_physical_size( new_size );
+				if ( needed_physical > m_container.size() )
+				{
+					m_container.resize( needed_physical );
+				}
+				m_size = new_size;
+				for ( size_type i = old_size; i < m_size; ++i )
+				{
+					this->set( i, value );
+				}
+			}
+			else
+			{
+				m_size = new_size;
 			}
 		}
 
 		/// @brief Reduce physical capacity to fit the current size
-		void shrink_to_fit()
+		constexpr void shrink_to_fit()
 		{
 			m_container.resize( base::required_physical_size( m_size ) );
 			m_container.shrink_to_fit();
 		}
 
 		/// @brief Remove all virtual integers without changing capacity
-		void clear() noexcept
+		constexpr void clear() noexcept
 		{
 			m_size = 0;
 		}
 
-		void swap( packed_int_vector& other ) noexcept
+		constexpr void swap( packed_int_vector& other ) noexcept
 		{
 			using std::swap;
 			swap( m_container, other.m_container );
 			swap( m_size, other.m_size );
 		}
 
-		friend void swap( packed_int_vector& lhs, packed_int_vector& rhs ) noexcept
+		friend constexpr void swap( packed_int_vector& lhs, packed_int_vector& rhs ) noexcept
 		{
 			lhs.swap( rhs );
 		}

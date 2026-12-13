@@ -2,6 +2,8 @@
 
 #include "mclo/meta/type_id.hpp"
 
+#include <compare>
+#include <type_traits>
 #include <unordered_set>
 
 namespace mclo
@@ -44,7 +46,7 @@ namespace mclo
 		/// @tparam T The type whose identity to erase.
 		/// @return @c true if @p T was present and removed, @c false otherwise.
 		template <typename T>
-		bool erase() noexcept
+		bool erase() noexcept( noexcept( m_set.erase( meta::type_id<T> ) ) )
 		{
 			return m_set.erase( meta::type_id<T> ) != 0;
 		}
@@ -53,7 +55,7 @@ namespace mclo
 		/// @tparam T The type whose identity to look for.
 		/// @return @c true if @p T is present.
 		template <typename T>
-		[[nodiscard]] bool contains() const noexcept
+		[[nodiscard]] bool contains() const noexcept( noexcept( m_set.contains( meta::type_id<T> ) ) )
 		{
 			return m_set.contains( meta::type_id<T> );
 		}
@@ -63,7 +65,7 @@ namespace mclo
 		/// @return @c true only if every type in @p Ts is present.
 		template <typename... Ts>
 			requires( sizeof...( Ts ) > 1 )
-		[[nodiscard]] bool contains() const noexcept
+		[[nodiscard]] bool contains() const noexcept( ( noexcept( contains<Ts>() ) && ... ) )
 		{
 			return ( contains<Ts>() && ... );
 		}
@@ -75,13 +77,13 @@ namespace mclo
 		}
 
 		/// @brief Swaps the contents of this set with @p other.
-		void swap( type_id_set& other ) noexcept
+		void swap( type_id_set& other ) noexcept( noexcept( m_set.swap( other.m_set ) ) )
 		{
 			m_set.swap( other.m_set );
 		}
 
 		/// @brief Swaps the contents of @p lhs and @p rhs.
-		friend void swap( type_id_set& lhs, type_id_set& rhs ) noexcept
+		friend void swap( type_id_set& lhs, type_id_set& rhs ) noexcept( noexcept( lhs.swap( rhs ) ) )
 		{
 			lhs.swap( rhs );
 		}
@@ -134,8 +136,14 @@ namespace mclo
 			return m_set.cend();
 		}
 
-		/// @brief Compares two sets for ordering and equality.
-		[[nodiscard]] auto operator<=>( const type_id_set& other ) const noexcept = default;
+		/// @brief Compares two sets for equality.
+		[[nodiscard]] bool operator==( const type_id_set& other ) const noexcept( noexcept( m_set == other.m_set ) ) =
+			default;
+
+		/// @brief Compares two sets for ordering when @p Container supports three-way comparison.
+		[[nodiscard]] auto operator<=>( const type_id_set& other ) const noexcept( noexcept( m_set <=> other.m_set ) )
+			requires std::three_way_comparable<Container>
+		= default;
 
 	private:
 		Container m_set;

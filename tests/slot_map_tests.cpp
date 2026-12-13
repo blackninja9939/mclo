@@ -607,3 +607,163 @@ TEMPLATE_LIST_TEST_CASE(
 	CHECK( null_handle_hash != handle2_hash );
 	CHECK( handle1_hash != handle2_hash );
 }
+
+TEST_CASE( "empty dense_slot_map, clear, does not crash", "[slot_map]" )
+{
+	mclo::dense_slot_map<int> map;
+	map.clear();
+	CHECK( map.empty() );
+	CHECK( map.slot_count() == 0 );
+
+	const auto h = map.insert( 42 );
+	REQUIRE( map.lookup( h ) != nullptr );
+	CHECK( *map.lookup( h ) == 42 );
+}
+
+TEST_CASE( "dense_slot_map<uint8_t>, grow across capacities, aligns reverse map and preserves values", "[slot_map]" )
+{
+	mclo::dense_slot_map<std::uint8_t> byte_map;
+	std::vector<decltype( byte_map )::handle_type> handles;
+
+	for ( std::uint8_t i = 0; i < 15; ++i )
+	{
+		handles.push_back( byte_map.insert( i ) );
+	}
+
+	for ( std::uint8_t i = 0; i < 15; ++i )
+	{
+		REQUIRE( byte_map.lookup( handles[ i ] ) != nullptr );
+		CHECK( *byte_map.lookup( handles[ i ] ) == i );
+	}
+}
+
+TEST_CASE( "dense_slot_map of tracked objects, reserve and move assign, destroys all moved-from objects", "[slot_map]" )
+{
+	struct tracked
+	{
+		int* live = nullptr;
+		explicit tracked( int& counter ) noexcept
+			: live( &counter )
+		{
+			++( *live );
+		}
+		tracked( tracked&& other ) noexcept
+			: live( other.live )
+		{
+			if ( live )
+			{
+				++( *live );
+			}
+		}
+		tracked& operator=( tracked&& ) noexcept = default;
+		~tracked()
+		{
+			if ( live )
+			{
+				--( *live );
+			}
+		}
+	};
+
+	int live_count = 0;
+	{
+		mclo::dense_slot_map<tracked> source;
+		mclo::dense_slot_map<tracked> destination;
+		for ( int i = 0; i < 10; ++i )
+		{
+			( void )source.emplace( live_count );
+		}
+		CHECK( live_count == 10 );
+
+		source.reserve( 32 );
+		CHECK( live_count == 10 );
+
+		( void )destination.emplace( live_count );
+		destination = std::move( source );
+		CHECK( live_count == 10 );
+	}
+	CHECK( live_count == 0 );
+}
+
+TEST_CASE( "narrow default-constructed slot_map_handle, is_null, evaluates true at compile time", "[slot_map]" )
+{
+	static constexpr mclo::slot_map_handle<int, 8, 2> narrow_null{};
+
+	STATIC_CHECK( narrow_null.is_null() );
+}
+
+TEST_CASE( "moved-from dense_slot_map, insert, resets free list and stores new element safely", "[slot_map]" )
+{
+	mclo::dense_slot_map<int> original;
+	( void )original.insert( 1 );
+	( void )original.insert( 2 );
+	( void )original.insert( 3 );
+	mclo::dense_slot_map<int> moved_to( std::move( original ) );
+	REQUIRE( moved_to.size() == 3 );
+
+	const auto reused_handle = original.insert( 99 );
+
+	REQUIRE( original.lookup( reused_handle ) != nullptr );
+	CHECK( *original.lookup( reused_handle ) == 99 );
+}
+
+TEST_CASE( "pmr::dense_slot_map, allocator-extended copy and move construct, preserves handle lookup", "[slot_map]" )
+{
+	std::pmr::monotonic_buffer_resource resource1( 1024 );
+	std::pmr::monotonic_buffer_resource resource2( 1024 );
+	mclo::pmr::dense_slot_map<int> source( &resource1 );
+	const auto handle = source.insert( 123 );
+
+	mclo::pmr::dense_slot_map<int> copied( source, &resource2 );
+	mclo::pmr::dense_slot_map<int> moved( std::move( source ), &resource2 );
+
+	REQUIRE( copied.lookup( handle ) != nullptr );
+	CHECK( *copied.lookup( handle ) == 123 );
+	REQUIRE( moved.lookup( handle ) != nullptr );
+	CHECK( *moved.lookup( handle ) == 123 );
+}
+
+TEST_CASE(
+	"pmr::dense_slot_map with different resources, copy and move assign, transfers values cleanly", "[slot_map]"
+)
+{
+	std::pmr::monotonic_buffer_resource resource1( 1024 );
+	std::pmr::monotonic_buffer_resource resource2( 1024 );
+	mclo::pmr::dense_slot_map<int> source( &resource2 );
+	const auto handle = source.insert( 123 );
+	mclo::pmr::dense_slot_map<int> target( &resource1 );
+
+	target = source;
+	REQUIRE( target.lookup( handle ) != nullptr );
+	CHECK( *target.lookup( handle ) == 123 );
+
+	target = std::move( source );
+	REQUIRE( target.lookup( handle ) != nullptr );
+	CHECK( *target.lookup( handle ) == 123 );
+	CHECK( source.empty() );
+}
+
+TEST_CASE(
+	"pmr::dense_slot_map of pmr::string, reserve copy and cross-resource move, propagates memory resource to elements",
+	"[slot_map]"
+)
+{
+	std::pmr::monotonic_buffer_resource resource1( 4096 );
+	std::pmr::monotonic_buffer_resource resource2( 4096 );
+	mclo::pmr::dense_slot_map<std::pmr::string> source( &resource1 );
+	const auto handle = source.emplace( "a long string that bypasses small string optimization" );
+
+	source.reserve( 16 );
+	REQUIRE( source.lookup( handle ) != nullptr );
+	CHECK( source.lookup( handle )->get_allocator().resource() == &resource1 );
+
+	mclo::pmr::dense_slot_map<std::pmr::string> copied( source, &resource2 );
+	REQUIRE( copied.lookup( handle ) != nullptr );
+	CHECK( copied.lookup( handle )->get_allocator().resource() == &resource2 );
+	CHECK( *copied.lookup( handle ) == "a long string that bypasses small string optimization" );
+
+	mclo::pmr::dense_slot_map<std::pmr::string> moved( std::move( source ), &resource2 );
+	REQUIRE( moved.lookup( handle ) != nullptr );
+	CHECK( moved.lookup( handle )->get_allocator().resource() == &resource2 );
+	CHECK( *moved.lookup( handle ) == "a long string that bypasses small string optimization" );
+}

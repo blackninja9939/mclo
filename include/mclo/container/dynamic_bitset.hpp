@@ -66,7 +66,7 @@ namespace mclo
 
 		/// @brief Construct the bitset with capacity for size bits
 		/// @param size Number of bits to allocate space for
-		explicit dynamic_bitset( const size_type size )
+		constexpr explicit dynamic_bitset( const size_type size )
 		{
 			resize( size );
 		}
@@ -103,6 +103,7 @@ namespace mclo
 			const size_type num_values = ceil_divide<size_type>( size, base::bits_per_value );
 			base::m_container.resize( num_values );
 			m_size = size;
+			derived_trim();
 			return *this;
 		}
 
@@ -141,15 +142,15 @@ namespace mclo
 
 namespace std
 {
-	template <std::unsigned_integral UnderlyingType, typename Allocator>
-	struct hash<mclo::dynamic_bitset<UnderlyingType, Allocator>>
+	template <std::unsigned_integral UnderlyingType, typename UnderlyingContainer>
+	struct hash<mclo::dynamic_bitset<UnderlyingType, UnderlyingContainer>>
 	{
 		[[nodiscard]] std::size_t operator()(
-			const mclo::dynamic_bitset<UnderlyingType, Allocator>& value
+			const mclo::dynamic_bitset<UnderlyingType, UnderlyingContainer>& value
 		) const noexcept
 		{
 			const auto data = value.underlying();
-			return mclo::constexpr_hash( data.data(), data.size() );
+			return mclo::constexpr_hash( data.data(), data.size(), value.size() );
 		}
 	};
 }

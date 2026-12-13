@@ -2,25 +2,29 @@
 
 #include "mclo/container/slot_map_handle.hpp"
 #include "mclo/debug/assert.hpp"
+#include "mclo/memory/detail/allocator_traits.hpp"
+#include "mclo/numeric/align.hpp"
 #include "mclo/numeric/math.hpp"
 #include "mclo/platform/attributes.hpp"
 
-#include <cinttypes>
+#include <algorithm>
+#include <climits>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
-
-#include <forward_list>
-#include <list>
 
 namespace mclo
 {
 	namespace detail
 	{
-		template <class Allocator>
+		template <typename Allocator>
 		class [[nodiscard]] uninitialized_alloc_guard
 		{
 			using traits = std::allocator_traits<Allocator>;
@@ -40,7 +44,10 @@ namespace mclo
 
 			~uninitialized_alloc_guard()
 			{
-				traits::deallocate( m_allocator, m_value, m_count );
+				if ( m_value )
+				{
+					traits::deallocate( m_allocator, m_value, m_count );
+				}
 			}
 
 			[[nodiscard]] pointer value() const noexcept
@@ -78,12 +85,17 @@ namespace mclo
 			using difference_type = std::ptrdiff_t;
 
 		private:
-			struct alignas( value_type ) aligned_buffer
+			static constexpr std::size_t buffer_alignment = std::max( alignof( value_type ), alignof( size_type ) );
+
+			struct alignas( buffer_alignment ) aligned_buffer
 			{
-				std::byte buffer[ alignof( value_type ) ];
+				std::byte buffer[ buffer_alignment ];
 			};
 
 			using void_pointer = typename alloc_traits::void_pointer;
+
+			using byte_allocator_type = typename alloc_traits::template rebind_alloc<std::byte>;
+			using byte_pointer = typename std::allocator_traits<byte_allocator_type>::pointer;
 
 			using buffer_allocator_type = typename alloc_traits::template rebind_alloc<aligned_buffer>;
 			using buffer_alloc_traits = std::allocator_traits<buffer_allocator_type>;
@@ -107,6 +119,12 @@ namespace mclo
 				copy_from( other );
 			}
 
+			dense_slot_map_data( const dense_slot_map_data& other, const allocator_type& allocator )
+				: m_allocator( allocator )
+			{
+				copy_from( other );
+			}
+
 			dense_slot_map_data( dense_slot_map_data&& other ) noexcept
 				: m_data( std::exchange( other.m_data, nullptr ) )
 				, m_data_reverse_map( std::exchange( other.m_data_reverse_map, nullptr ) )
@@ -114,6 +132,26 @@ namespace mclo
 				, m_capacity( std::exchange( other.m_capacity, 0 ) )
 				, m_allocator( std::move( other.m_allocator ) )
 			{
+			}
+
+			dense_slot_map_data( dense_slot_map_data&& other, const allocator_type& allocator )
+				: m_allocator( allocator )
+			{
+				if ( m_allocator == other.m_allocator )
+				{
+					m_data = std::exchange( other.m_data, nullptr );
+					m_data_reverse_map = std::exchange( other.m_data_reverse_map, nullptr );
+					m_size = std::exchange( other.m_size, 0 );
+					m_capacity = std::exchange( other.m_capacity, 0 );
+				}
+				else if ( other.m_size > 0 )
+				{
+					reserve( other.m_size );
+					uninitialized_move_values( other.m_data, other.m_size, m_data );
+					std::uninitialized_move_n( other.m_data_reverse_map, other.m_size, m_data_reverse_map );
+					m_size = other.m_size;
+					other.clear();
+				}
 			}
 
 			dense_slot_map_data& operator=( const dense_slot_map_data& other )
@@ -125,19 +163,19 @@ namespace mclo
 				clear();
 				if constexpr ( alloc_traits::propagate_on_container_copy_assignment::value )
 				{
+					if ( m_allocator != other.m_allocator )
+					{
+						deallocate_buffer();
+					}
 					m_allocator = other.m_allocator;
-				}
-				else
-				{
-					MCLO_DEBUG_ASSERT(
-						m_allocator == other.m_allocator, "containers incompatible for copy assignment"
-					);
 				}
 				copy_from( other );
 				return *this;
 			}
 
-			dense_slot_map_data& operator=( dense_slot_map_data&& other ) noexcept
+			dense_slot_map_data& operator=( dense_slot_map_data&& other ) noexcept(
+				alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
+			)
 			{
 				if ( this == &other )
 				{
@@ -146,30 +184,39 @@ namespace mclo
 				clear();
 				if constexpr ( alloc_traits::propagate_on_container_move_assignment::value )
 				{
+					deallocate_buffer();
 					m_allocator = std::move( other.m_allocator );
+					m_data = std::exchange( other.m_data, nullptr );
+					m_data_reverse_map = std::exchange( other.m_data_reverse_map, nullptr );
+					m_size = std::exchange( other.m_size, 0 );
+					m_capacity = std::exchange( other.m_capacity, 0 );
+				}
+				else if ( m_allocator == other.m_allocator )
+				{
+					deallocate_buffer();
+					m_data = std::exchange( other.m_data, nullptr );
+					m_data_reverse_map = std::exchange( other.m_data_reverse_map, nullptr );
+					m_size = std::exchange( other.m_size, 0 );
+					m_capacity = std::exchange( other.m_capacity, 0 );
 				}
 				else
 				{
-					MCLO_DEBUG_ASSERT(
-						m_allocator == other.m_allocator, "containers incompatible for move assignment"
-					);
+					if ( other.m_size > 0 )
+					{
+						reserve( other.m_size );
+						uninitialized_move_values( other.m_data, other.m_size, m_data );
+						std::uninitialized_move_n( other.m_data_reverse_map, other.m_size, m_data_reverse_map );
+						m_size = other.m_size;
+					}
+					other.clear();
 				}
-				m_data = std::exchange( other.m_data, nullptr );
-				m_data_reverse_map = std::exchange( other.m_data_reverse_map, nullptr );
-				m_size = std::exchange( other.m_size, 0 );
-				m_capacity = std::exchange( other.m_capacity, 0 );
 				return *this;
 			}
 
 			~dense_slot_map_data()
 			{
-				std::destroy_n( m_data, m_size );
-				std::destroy_n( m_data_reverse_map, m_size );
-				const std::size_t buffer_count = size_in_aligned_buffers( m_capacity );
-				buffer_allocator_type buffer_allocator( m_allocator );
-				buffer_alloc_traits::deallocate(
-					buffer_allocator, static_cast<buffer_pointer>( static_cast<void_pointer>( m_data ) ), buffer_count
-				);
+				clear();
+				deallocate_buffer();
 			}
 
 			void swap( dense_slot_map_data& other ) noexcept
@@ -249,25 +296,9 @@ namespace mclo
 				size_alloc_traits::destroy( size_allocator, std::addressof( m_data_reverse_map[ m_size ] ) );
 			}
 
-			bool swap_and_pop_at( const size_type index ) noexcept( std::is_nothrow_move_assignable_v<value_type> )
-			{
-				MCLO_DEBUG_ASSERT( index < m_size, "Index should be less than size" );
-				if ( index == m_size - 1 )
-				{
-					pop_back();
-					return false;
-				}
-
-				m_data[ index ] = std::move( m_data[ m_size - 1 ] );
-				m_data_reverse_map[ index ] = m_data_reverse_map[ m_size - 1 ];
-				pop_back();
-				return true;
-			}
-
 			void clear() noexcept
 			{
-				std::destroy_n( m_data, m_size );
-				std::destroy_n( m_data_reverse_map, m_size );
+				destroy_elements();
 				m_size = 0;
 			}
 
@@ -277,18 +308,32 @@ namespace mclo
 				{
 					return;
 				}
+				if ( num_objects > max_size() ) [[unlikely]]
+				{
+					throw std::length_error( "dense_slot_map exceeds max_size" );
+				}
 
 				const size_type new_capacity = calculate_new_capacity( num_objects );
+				const std::size_t buffer_count = checked_size_in_aligned_buffers( new_capacity );
 				buffer_allocator_type buffer_allocator( m_allocator );
-				uninitialized_alloc_guard alloc_guard( buffer_allocator, size_in_aligned_buffers( new_capacity ) );
+				uninitialized_alloc_guard alloc_guard( buffer_allocator, buffer_count );
 
+				const auto new_bytes = static_cast<byte_pointer>( static_cast<void_pointer>( alloc_guard.value() ) );
 				const auto new_data = static_cast<pointer>( static_cast<void_pointer>( alloc_guard.value() ) );
-				const auto new_data_reverse_map =
-					static_cast<size_pointer>( static_cast<void_pointer>( new_data + new_capacity ) );
+				const auto new_data_reverse_map = static_cast<size_pointer>(
+					static_cast<void_pointer>( new_bytes + reverse_map_byte_offset( new_capacity ) )
+				);
 
-				// The uninitialized_move_n algorithms take care of destroying elements if an exception is thrown part
-				// way through, so we only need to handle deallocation in our guard not destruction here
-				std::uninitialized_move_n( m_data, m_size, new_data );
+				if constexpr (
+					std::is_nothrow_move_constructible_v<value_type> || !std::is_copy_constructible_v<value_type>
+				)
+				{
+					uninitialized_move_values( m_data, m_size, new_data );
+				}
+				else
+				{
+					uninitialized_copy_values( m_data, m_size, new_data );
+				}
 
 				static_assert(
 					std::is_nothrow_move_constructible_v<size_type>,
@@ -297,11 +342,8 @@ namespace mclo
 				);
 				std::uninitialized_move_n( m_data_reverse_map, m_size, new_data_reverse_map );
 
-				buffer_alloc_traits::deallocate(
-					buffer_allocator,
-					static_cast<buffer_pointer>( static_cast<void_pointer>( m_data ) ),
-					size_in_aligned_buffers( m_capacity )
-				);
+				destroy_elements();
+				deallocate_buffer();
 
 				alloc_guard.release();
 
@@ -311,28 +353,149 @@ namespace mclo
 			}
 
 		private:
-			static constexpr float growth_factor = 1.5f;
+			void uninitialized_copy_values( const_pointer source, const size_type count, pointer destination )
+			{
+				if constexpr ( detail::allocator_has_default_construct<allocator_type, value_type, const value_type&> )
+				{
+					std::uninitialized_copy_n( source, count, destination );
+				}
+				else
+				{
+					size_type constructed = 0;
+					try
+					{
+						for ( ; constructed < count; ++constructed )
+						{
+							alloc_traits::construct(
+								m_allocator, std::to_address( destination + constructed ), source[ constructed ]
+							);
+						}
+					}
+					catch ( ... )
+					{
+						if constexpr ( !detail::allocator_can_skip_destroy<allocator_type, value_type> )
+						{
+							for ( size_type index = constructed; index > 0; --index )
+							{
+								alloc_traits::destroy( m_allocator, std::to_address( destination + ( index - 1 ) ) );
+							}
+						}
+						throw;
+					}
+				}
+			}
+
+			void uninitialized_move_values( pointer source, const size_type count, pointer destination )
+			{
+				if constexpr ( detail::allocator_has_default_construct<allocator_type, value_type, value_type&&> )
+				{
+					std::uninitialized_move_n( source, count, destination );
+				}
+				else
+				{
+					size_type constructed = 0;
+					try
+					{
+						for ( ; constructed < count; ++constructed )
+						{
+							alloc_traits::construct(
+								m_allocator,
+								std::to_address( destination + constructed ),
+								std::move( source[ constructed ] )
+							);
+						}
+					}
+					catch ( ... )
+					{
+						if constexpr ( !detail::allocator_can_skip_destroy<allocator_type, value_type> )
+						{
+							for ( size_type index = constructed; index > 0; --index )
+							{
+								alloc_traits::destroy( m_allocator, std::to_address( destination + ( index - 1 ) ) );
+							}
+						}
+						throw;
+					}
+				}
+			}
+
+			void destroy_elements() noexcept
+			{
+				if constexpr ( !detail::allocator_can_skip_destroy<allocator_type, value_type> )
+				{
+					for ( size_type index = m_size; index > 0; --index )
+					{
+						alloc_traits::destroy( m_allocator, std::to_address( m_data + ( index - 1 ) ) );
+					}
+				}
+				if constexpr ( !detail::allocator_can_skip_destroy<size_allocator_type, size_type> )
+				{
+					size_allocator_type size_allocator( m_allocator );
+					for ( size_type index = m_size; index > 0; --index )
+					{
+						size_alloc_traits::destroy(
+							size_allocator, std::to_address( m_data_reverse_map + ( index - 1 ) )
+						);
+					}
+				}
+			}
+
+			void deallocate_buffer() noexcept
+			{
+				if ( m_data )
+				{
+					buffer_allocator_type buffer_allocator( m_allocator );
+					buffer_alloc_traits::deallocate(
+						buffer_allocator,
+						static_cast<buffer_pointer>( static_cast<void_pointer>( m_data ) ),
+						size_in_aligned_buffers( m_capacity )
+					);
+					m_data = nullptr;
+					m_data_reverse_map = nullptr;
+					m_capacity = 0;
+				}
+			}
+
+			[[nodiscard]] static constexpr std::size_t reverse_map_byte_offset( const size_type num_objects ) noexcept
+			{
+				return mclo::align_up(
+					sizeof( value_type ) * static_cast<std::size_t>( num_objects ), alignof( size_type )
+				);
+			}
 
 			[[nodiscard]] static constexpr std::size_t size_in_aligned_buffers( const size_type num_objects ) noexcept
 			{
-				const std::size_t object_size = sizeof( value_type ) * num_objects;
-				const std::size_t data_reverse_map_size = sizeof( size_type ) * num_objects;
-				const std::size_t data_size = object_size + data_reverse_map_size;
+				const std::size_t data_reverse_map_size = sizeof( size_type ) * static_cast<std::size_t>( num_objects );
+				const std::size_t data_size = reverse_map_byte_offset( num_objects ) + data_reverse_map_size;
 				return mclo::ceil_divide( data_size, sizeof( aligned_buffer ) );
+			}
+
+			[[nodiscard]] static std::size_t checked_size_in_aligned_buffers( const size_type num_objects )
+			{
+				constexpr std::size_t max_bytes =
+					std::numeric_limits<std::size_t>::max() - ( sizeof( aligned_buffer ) - 1 );
+				constexpr std::size_t per_element = sizeof( value_type ) + sizeof( size_type );
+				const std::size_t count = static_cast<std::size_t>( num_objects );
+				if ( count > ( max_bytes - ( alignof( size_type ) - 1 ) ) / per_element ) [[unlikely]]
+				{
+					throw std::bad_array_new_length();
+				}
+				return size_in_aligned_buffers( num_objects );
 			}
 
 			[[nodiscard]] size_type calculate_new_capacity( const size_type new_size ) const noexcept
 			{
 				const size_type old_capacity = m_capacity;
 				const size_type max_capacity = max_size();
+				const size_type half = old_capacity / 2;
 
-				// Growing would overflow
-				if ( old_capacity > max_capacity - static_cast<size_type>( old_capacity / growth_factor ) ) [[unlikely]]
+				// Growing by 1.5x would overflow
+				if ( old_capacity > max_capacity - half ) [[unlikely]]
 				{
 					return max_capacity;
 				}
 
-				const size_type new_capacity = static_cast<size_type>( old_capacity * growth_factor );
+				const size_type new_capacity = static_cast<size_type>( old_capacity + half );
 				return std::max( new_capacity, new_size );
 			}
 
@@ -340,7 +503,7 @@ namespace mclo
 			{
 				MCLO_DEBUG_ASSERT( m_size == size_type( 0 ), "Size should be 0" );
 				reserve( other.m_size );
-				std::uninitialized_copy_n( other.m_data, other.m_size, m_data );
+				uninitialized_copy_values( other.m_data, other.m_size, m_data );
 				static_assert(
 					std::is_nothrow_copy_constructible_v<size_type>,
 					"Copying size does not throw exceptions, if it does we need a guard object for our "
@@ -489,6 +652,56 @@ namespace mclo
 			reserve_slots( slot_count );
 		}
 
+		dense_slot_map( const dense_slot_map& ) = default;
+
+		dense_slot_map( const dense_slot_map& other, const allocator_type& allocator )
+			: m_data( other.m_data, allocator )
+			, m_slot_indirection( other.m_slot_indirection, indirection_alloc( allocator ) )
+			, m_free_list_head( other.m_free_list_head )
+			, m_free_list_tail( other.m_free_list_tail )
+		{
+		}
+
+		dense_slot_map( dense_slot_map&& other ) noexcept
+			: m_data( std::move( other.m_data ) )
+			, m_slot_indirection( std::move( other.m_slot_indirection ) )
+			, m_free_list_head( std::exchange( other.m_free_list_head, 0 ) )
+			, m_free_list_tail( std::exchange( other.m_free_list_tail, 0 ) )
+		{
+		}
+
+		dense_slot_map( dense_slot_map&& other, const allocator_type& allocator )
+			: m_data( std::move( other.m_data ), allocator )
+			, m_slot_indirection( std::move( other.m_slot_indirection ), indirection_alloc( allocator ) )
+			, m_free_list_head( std::exchange( other.m_free_list_head, 0 ) )
+			, m_free_list_tail( std::exchange( other.m_free_list_tail, 0 ) )
+		{
+			other.m_slot_indirection.clear();
+		}
+
+		dense_slot_map& operator=( const dense_slot_map& ) = default;
+
+		dense_slot_map& operator=( dense_slot_map&& other ) noexcept(
+			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
+		)
+		{
+			if ( this != &other )
+			{
+				m_data = std::move( other.m_data );
+				m_slot_indirection = std::move( other.m_slot_indirection );
+				m_free_list_head = std::exchange( other.m_free_list_head, 0 );
+				m_free_list_tail = std::exchange( other.m_free_list_tail, 0 );
+				if constexpr (
+					!alloc_traits::propagate_on_container_move_assignment::value
+					&& !alloc_traits::is_always_equal::value
+				)
+				{
+					other.m_slot_indirection.clear();
+				}
+			}
+			return *this;
+		}
+
 		/// @brief Result of creating an object containing a reference to it and its handle
 		struct emplace_result
 		{
@@ -512,11 +725,11 @@ namespace mclo
 			{
 				throw_too_big();
 			}
-			if ( current_size < capacity() )
+			if ( current_size < slot_count() )
 			{
-				MCLO_DEBUG_ASSERT( current_size <= slot_count(), "Size should be less than or equal to slot_count" );
 				return emplace_and_get_with_guard<noop_guard>( std::forward<Args>( arguments )... );
 			}
+			MCLO_DEBUG_ASSERT( current_size == slot_count(), "Size should be less than or equal to slot_count" );
 			return emplace_and_get_with_guard<emplace_guard>( std::forward<Args>( arguments )... );
 		}
 
@@ -645,7 +858,7 @@ namespace mclo
 
 			T object( std::move( *ptr ) );
 			erase_valid_handle( handle );
-			return std::move( object );
+			return object;
 		}
 
 		/// @brief Erase the element at the handle if it exists returning the data it contained, else return an empty
@@ -664,7 +877,7 @@ namespace mclo
 			const size_type data_index = static_cast<size_type>( std::distance( cbegin(), pos ) );
 			T object( std::move( m_data.values()[ data_index ] ) );
 			erase_valid_handle( get_valid_handle_at( data_index ) );
-			return std::move( object );
+			return object;
 		}
 
 		/// @brief Destroy all active elements and put all slots back into the free list
@@ -675,9 +888,16 @@ namespace mclo
 		{
 			m_data.clear();
 
+			const size_type num_slots = slot_count();
+			if ( num_slots == 0 )
+			{
+				m_free_list_head = 0;
+				m_free_list_tail = 0;
+				return;
+			}
+
 			// Start from the first again
 			m_free_list_head = 0;
-			const size_type num_slots = slot_count();
 
 			// Chain all following elements to the end
 			for ( size_type index = 0; index < num_slots; ++index )

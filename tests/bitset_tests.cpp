@@ -510,3 +510,74 @@ TEST_CASE( "Dynamic bitset copy from underlying container", "[bitset]" )
 	CHECK( set.size() == 10 );
 	CHECK( set.count() == 8 );
 }
+
+TEST_CASE( "bitset constructed from underlying mask, trims unused upper bits", "[bitset]" )
+{
+	const mclo::bitset<5> bs( static_cast<std::uint8_t>( 0xFF ) );
+
+	CHECK( bs.count() == 5 );
+	CHECK( bs.all() );
+	CHECK( bs.to_mask() == 0b11111u );
+	CHECK( bs.find_first_unset() == mclo::bitset<5>::npos );
+}
+
+TEST_CASE( "dynamic_bitset, shrink then grow via resize, trims stale bits", "[bitset]" )
+{
+	mclo::dynamic_bitset<std::uint8_t> bs( 16 );
+	bs.set();
+
+	bs.resize( 5 );
+	CHECK( bs.count() == 5 );
+	CHECK( bs.all() );
+	CHECK( bs.find_first_set( 5 ) == mclo::dynamic_bitset<std::uint8_t>::npos );
+
+	bs.resize( 16 );
+	CHECK( bs.count() == 5 );
+	CHECK_FALSE( bs.test( 5 ) );
+	CHECK_FALSE( bs.test( 15 ) );
+}
+
+TEST_CASE( "empty dynamic_bitset, shifts/set/reset/equality, are safe", "[bitset]" )
+{
+	mclo::dynamic_bitset<> a;
+	mclo::dynamic_bitset<> b;
+
+	a.set();
+	a.reset();
+	a <<= 3;
+	a >>= 3;
+
+	CHECK( a == b );
+	CHECK( a.find_first_set() == mclo::dynamic_bitset<>::npos );
+	CHECK( a.find_first_unset() == mclo::dynamic_bitset<>::npos );
+}
+
+TEST_CASE( "bitset, find_first_unset with start_pos >= size, returns npos", "[bitset]" )
+{
+	mclo::bitset<10, std::uint8_t> bs;
+	bs.set( 9 );
+
+	CHECK( bs.find_first_unset( 10 ) == mclo::bitset<10, std::uint8_t>::npos );
+	CHECK( bs.find_first_unset( 16 ) == mclo::bitset<10, std::uint8_t>::npos );
+	CHECK( bs.find_first_set( 10 ) == mclo::bitset<10, std::uint8_t>::npos );
+}
+
+TEST_CASE( "dynamic_bitset mismatched sizes, bitwise &= |= ^=, trim and zero upper words", "[bitset]" )
+{
+	mclo::dynamic_bitset<std::uint8_t> small( 5 );
+	mclo::dynamic_bitset<std::uint8_t> big( 16 );
+	big.set();
+
+	small |= big;
+	CHECK( small.count() == 5 );
+	CHECK( small.all() );
+
+	small.reset();
+	small ^= big;
+	CHECK( small.count() == 5 );
+	CHECK( small.all() );
+
+	big &= small;
+	CHECK( big.count() == 5 );
+	CHECK_FALSE( big.test( 8 ) );
+}

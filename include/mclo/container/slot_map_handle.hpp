@@ -18,6 +18,7 @@ namespace mclo
 	{
 	public:
 		static_assert( GenerationBits > 0, "Must have some bits for the generation" );
+		static_assert( GenerationBits < TotalBits, "GenerationBits must be less than TotalBits" );
 
 		using representation_type = uint_least_t<TotalBits>;
 
@@ -25,8 +26,8 @@ namespace mclo
 		static constexpr std::size_t index_bits = TotalBits - GenerationBits;
 		static_assert( index_bits > 1, "At least two bits are needed for index, one is used for null state" );
 
-		static constexpr auto generation_bits_mask = std::numeric_limits<representation_type>::max() << index_bits;
-		static constexpr representation_type index_bits_mask = ~generation_bits_mask;
+		static constexpr representation_type index_bits_mask =
+			static_cast<representation_type>( ( representation_type{ 1 } << index_bits ) - 1 );
 
 	public:
 		// 2^Bits - 1 = Max value we can fit in the bits, -1 to account for 0
@@ -59,7 +60,7 @@ namespace mclo
 		/// @details Since we always have at least a bit used for generation we know our index value is never greater
 		/// than the max_index but that value also still fits within the representation type, so we can use it as the
 		/// invalid sentinel value
-		[[nodiscard]] bool is_null() const noexcept
+		[[nodiscard]] constexpr bool is_null() const noexcept
 		{
 			return index == max_index + 1;
 		}

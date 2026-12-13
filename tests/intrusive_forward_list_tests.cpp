@@ -532,3 +532,78 @@ TEST_CASE(
 	CHECK( removed == 3 );
 	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1, 3, 5 } ) );
 }
+
+static_assert( !std::convertible_to<
+			   mclo::intrusive_forward_list<test_type>::const_iterator,
+			   mclo::intrusive_forward_list<test_type>::iterator> );
+static_assert( std::convertible_to<
+			   mclo::intrusive_forward_list<test_type>::iterator,
+			   mclo::intrusive_forward_list<test_type>::const_iterator> );
+
+TEST_CASE(
+	"intrusive_forward_list, erase_after single element, returns following iterator",
+	"[intrusive][intrusive_forward_list]"
+)
+{
+	std::vector<test_type> objects = { 1, 2, 3, 4, 5 };
+	mclo::intrusive_forward_list<test_type> list( objects );
+
+	const auto after_second = list.erase_after( list.begin() );
+
+	REQUIRE( after_second != list.end() );
+	CHECK( after_second->i == 3 );
+	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1, 3, 4, 5 } ) );
+}
+
+TEST_CASE(
+	"intrusive_forward_list, erase_after range to end, removes tail and returns end",
+	"[intrusive][intrusive_forward_list]"
+)
+{
+	std::vector<test_type> objects = { 1, 2, 3, 4, 5 };
+	mclo::intrusive_forward_list<test_type> list( objects );
+
+	const auto at_end = list.erase_after( list.begin(), list.end() );
+
+	CHECK( at_end == list.end() );
+	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1 } ) );
+}
+
+TEST_CASE( "intrusive_forward_list, self merge, leaves list unchanged", "[intrusive][intrusive_forward_list]" )
+{
+	std::vector<test_type> objects = { 1, 2, 3, 4 };
+	mclo::intrusive_forward_list<test_type> list( objects );
+
+	list.merge( list );
+
+	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1, 2, 3, 4 } ) );
+}
+
+TEST_CASE(
+	"intrusive_forward_list, splice_after with pos equal to first or tail iterator, is a no-op",
+	"[intrusive][intrusive_forward_list]"
+)
+{
+	std::vector<test_type> objects = { 1, 2, 3, 4 };
+	mclo::intrusive_forward_list<test_type> list( objects );
+
+	list.splice_after( list.before_begin(), list, list.before_begin(), list.end() );
+	auto tail = list.begin();
+	std::advance( tail, 3 );
+	list.splice_after( list.before_begin(), list, tail );
+
+	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1, 2, 3, 4 } ) );
+}
+
+TEST_CASE(
+	"intrusive_forward_list, std::erase and std::erase_if, remove matching elements",
+	"[intrusive][intrusive_forward_list]"
+)
+{
+	std::vector<test_type> objects = { 1, 2, 3, 2 };
+	mclo::intrusive_forward_list<test_type> list( objects );
+
+	CHECK( std::erase( list, test_type{ 2 } ) == 2 );
+	CHECK( std::erase_if( list, []( const test_type& v ) { return v.i == 3; } ) == 1 );
+	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1 } ) );
+}

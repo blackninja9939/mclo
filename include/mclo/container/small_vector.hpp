@@ -56,13 +56,12 @@ namespace mclo
 			}
 
 		protected:
-			static constexpr float growth_factor = 1.5f;
-
 			std::byte* m_data = nullptr;
 			size_type m_size = 0;
 			size_type m_capacity = 0;
 		};
 
+		MCLO_DISABLE_WARNINGS( MCLO_WARNING_ALIGNMENT_PADDING )
 		/// @brief Size helper mimics a small_vector size 1 to find the variable offset
 		template <typename T>
 		struct small_vector_offset_helper
@@ -70,6 +69,7 @@ namespace mclo
 			small_vector_header m_header;
 			alignas( T ) std::byte m_data[ sizeof( T ) ];
 		};
+		MCLO_RESTORE_WARNINGS
 
 		struct value_initialize_tag
 		{
@@ -111,7 +111,7 @@ namespace mclo
 			return *this;
 		}
 
-		small_vector_base& operator=( small_vector_base&& other ) noexcept
+		small_vector_base& operator=( small_vector_base&& other )
 		{
 			if ( this == &other )
 			{
@@ -236,20 +236,17 @@ namespace mclo
 
 		[[nodiscard]] pointer data() noexcept
 		{
-			return std::launder( reinterpret_cast<pointer>( this->m_data ) );
+			const pointer ptr = reinterpret_cast<pointer>( this->m_data );
+			return m_size > 0 ? std::launder( ptr ) : ptr;
 		}
 		[[nodiscard]] const_pointer data() const noexcept
 		{
-			return std::launder( reinterpret_cast<const_pointer>( this->m_data ) );
+			const const_pointer ptr = reinterpret_cast<const_pointer>( this->m_data );
+			return m_size > 0 ? std::launder( ptr ) : ptr;
 		}
 
 		void reserve( const size_type amount )
 		{
-			if ( amount == max_size() ) [[unlikely]]
-			{
-				throw std::length_error( "Requested capacity greater than max_size" );
-			}
-
 			if ( m_capacity < amount )
 			{
 				reallocate( amount );
@@ -258,9 +255,16 @@ namespace mclo
 
 		void shrink_to_fit()
 		{
-			if ( m_size < m_capacity && !is_internal() )
+			if ( !is_internal() )
 			{
-				reallocate( m_size );
+				if ( m_size == 0 )
+				{
+					set_data( static_cast<std::byte*>( nullptr ), 0, 0 );
+				}
+				else if ( m_size < m_capacity )
+				{
+					reallocate( m_size );
+				}
 			}
 		}
 
@@ -299,8 +303,13 @@ namespace mclo
 		{
 			if constexpr ( std::forward_iterator<It> )
 			{
+				const auto dist = std::distance( first, last );
+				if ( dist < 0 || static_cast<std::size_t>( dist ) > max_size() ) [[unlikely]]
+				{
+					throw std::length_error( "New size would be greater than max_size" );
+				}
 				assign_internal(
-					static_cast<size_type>( std::distance( first, last ) ),
+					static_cast<size_type>( dist ),
 					[ &first ]( const pointer ptr, const size_type amount ) {
 						return std::uninitialized_copy_n( std::move( first ), amount, ptr );
 					},
@@ -316,11 +325,12 @@ namespace mclo
 			else
 			{
 				iterator dest = begin();
-				for ( ; first != last; ++first, ++dest )
+				const iterator last_dest = end();
+				for ( ; first != last && dest != last_dest; ++first, ++dest )
 				{
 					*dest = *first;
 				}
-				std::destroy( dest, end() );
+				std::destroy( dest, last_dest );
 				m_size = static_cast<size_type>( std::distance( begin(), dest ) );
 				insert( end(), std::move( first ), std::move( last ) );
 			}
@@ -377,12 +387,18 @@ namespace mclo
 				return insert_pos;
 			}
 
-			const size_type where_pos = static_cast<size_type>( std::distance( begin(), insert_pos ) );
 			const size_type old_size = m_size;
+			if ( amount > max_size() - old_size ) [[unlikely]]
+			{
+				throw std::length_error( "New size would be greater than max_size" );
+			}
+
+			const size_type where_pos = static_cast<size_type>( std::distance( begin(), insert_pos ) );
 			const size_type new_size = old_size + amount;
 
 			if ( new_size <= m_capacity )
-			{ // No reallocation
+			{
+				// No reallocation
 				const iterator old_end = end();
 				if ( amount == 1 && insert_pos == old_end )
 				{
@@ -394,12 +410,15 @@ namespace mclo
 
 					value_type temp( value );
 					if ( amount > existing_modified )
-					{ // Fill unused capacity as well
+					{
+						// Fill unused capacity as well
 						const size_type end_fill = amount - existing_modified;
 						std::uninitialized_fill_n( old_end, end_fill, temp );
 						m_size += end_fill;
 
 						std::uninitialized_move( insert_pos, old_end, end() );
+						m_size += existing_modified;
+
 						std::fill( insert_pos, old_end, temp );
 					}
 					else
@@ -408,15 +427,16 @@ namespace mclo
 						m_size += amount;
 
 						std::move_backward( insert_pos, old_end - amount, old_end );
-						std::fill_n( insert_pos, amount, value );
+						std::fill_n( insert_pos, amount, temp );
 					}
 				}
 			}
 			else
 			{
-				// Reallocation needed
-				resize_reallocate( new_size, value );
-				std::rotate( begin() + where_pos, begin() + old_size, end() );
+				// Single-pass reallocation directly into insert position without extra O(N) std::rotate
+				insert_reallocate( pos, amount, [ amount, &value ]( const pointer ptr ) {
+					std::uninitialized_fill_n( ptr, amount, value );
+				} );
 			}
 
 			return begin() + where_pos;
@@ -429,7 +449,12 @@ namespace mclo
 
 			if constexpr ( std::forward_iterator<It> )
 			{
-				insert_sized( pos, first, static_cast<size_type>( std::distance( first, last ) ) );
+				const auto dist = std::distance( first, last );
+				if ( dist < 0 || static_cast<std::size_t>( dist ) > max_size() - m_size ) [[unlikely]]
+				{
+					throw std::length_error( "New size would be greater than max_size" );
+				}
+				insert_sized( pos, first, static_cast<size_type>( dist ) );
 			}
 			else if ( first != last )
 			{
@@ -462,9 +487,12 @@ namespace mclo
 
 		iterator erase( const_iterator pos ) noexcept( std::is_nothrow_move_assignable_v<value_type> )
 		{
-			MCLO_DEBUG_ASSERT( pos >= begin() && pos <= end(), "pos must be an iterator in this container" );
+			MCLO_DEBUG_ASSERT(
+				pos >= begin() && pos < end(), "pos must be a dereferenceable iterator in this container"
+			);
 			const iterator it = unwrap_iterator( pos );
 			std::move( it + 1, end(), it );
+			std::destroy_at( end() - 1 );
 			--m_size;
 			return it;
 		}
@@ -490,7 +518,7 @@ namespace mclo
 			return first_mut;
 		}
 
-		void clear()
+		void clear() noexcept
 		{
 			std::destroy( begin(), end() );
 			m_size = 0;
@@ -566,13 +594,113 @@ namespace mclo
 
 		~small_vector_base()
 		{
+			std::destroy( begin(), end() );
 			if ( !is_internal() )
 			{
-				::operator delete( static_cast<void*>( this->m_data ) );
+				raw_deallocate( this->m_data, this->m_capacity );
 			}
 		}
 
+		void reset_to_internal( const size_type inline_capacity ) noexcept
+		{
+			this->m_data = get_first_element();
+			this->m_capacity = inline_capacity;
+			this->m_size = 0;
+		}
+
+		void shrink_to_internal( const size_type inline_capacity )
+		{
+			MCLO_DEBUG_ASSERT( !is_internal(), "Already using internal storage" );
+			MCLO_DEBUG_ASSERT( m_size <= inline_capacity, "Elements do not fit in inline storage" );
+			const pointer inline_destination = reinterpret_cast<pointer>( get_first_element() );
+			if constexpr (
+				std::is_nothrow_move_constructible_v<value_type> || !std::is_copy_constructible_v<value_type>
+			)
+			{
+				std::uninitialized_move( begin(), end(), inline_destination );
+			}
+			else
+			{
+				std::uninitialized_copy( begin(), end(), inline_destination );
+			}
+			set_data( get_first_element(), inline_capacity, m_size );
+		}
+
+		void swap_internal_with_external(
+			small_vector_base& external, const size_type inline_capacity
+		) noexcept( std::is_nothrow_move_constructible_v<value_type> )
+		{
+			MCLO_DEBUG_ASSERT( is_internal(), "Expected internal storage on this" );
+			MCLO_DEBUG_ASSERT( !external.is_internal(), "Expected external storage on other" );
+			MCLO_DEBUG_ASSERT( m_size <= inline_capacity, "Internal size exceeds inline capacity" );
+
+			std::byte* const heap_data = external.m_data;
+			const size_type heap_capacity = external.m_capacity;
+			const size_type heap_size = external.m_size;
+
+			const pointer external_inline = reinterpret_cast<pointer>( external.get_first_element() );
+			std::uninitialized_move( begin(), end(), external_inline );
+			std::destroy( begin(), end() );
+
+			external.m_data = external.get_first_element();
+			external.m_capacity = inline_capacity;
+			external.m_size = m_size;
+
+			this->m_data = heap_data;
+			this->m_capacity = heap_capacity;
+			this->m_size = heap_size;
+		}
+
+		[[nodiscard]] std::byte* get_first_element() noexcept
+		{
+			return reinterpret_cast<std::byte*>( this ) + offset;
+		}
+		[[nodiscard]] const std::byte* get_first_element() const noexcept
+		{
+			return reinterpret_cast<const std::byte*>( this ) + offset;
+		}
+
+		[[nodiscard]] bool is_internal() const noexcept
+		{
+			return get_first_element() == this->m_data;
+		}
+
 	private:
+		[[nodiscard]] static void* raw_allocate( const size_type amount )
+		{
+			const std::size_t count = static_cast<std::size_t>( amount );
+			if ( count > std::numeric_limits<std::size_t>::max() / sizeof( value_type ) ) [[unlikely]]
+			{
+				throw std::bad_array_new_length();
+			}
+			const std::size_t bytes = count * sizeof( value_type );
+			if constexpr ( alignof( value_type ) > __STDCPP_DEFAULT_NEW_ALIGNMENT__ )
+			{
+				return ::operator new( bytes, std::align_val_t{ alignof( value_type ) } );
+			}
+			else
+			{
+				return ::operator new( bytes );
+			}
+		}
+
+		static void raw_deallocate( void* const ptr, const size_type capacity ) noexcept
+		{
+			if ( !ptr )
+			{
+				return;
+			}
+			const std::size_t bytes = static_cast<std::size_t>( capacity ) * sizeof( value_type );
+			if constexpr ( alignof( value_type ) > __STDCPP_DEFAULT_NEW_ALIGNMENT__ )
+			{
+				::operator delete( ptr, bytes, std::align_val_t{ alignof( value_type ) } );
+			}
+			else
+			{
+				::operator delete( ptr, bytes );
+			}
+		}
+
 		class [[nodiscard]] uninitialized_range_guard
 		{
 		public:
@@ -615,13 +743,14 @@ namespace mclo
 		class [[nodiscard]] uninitialized_unique_ptr
 		{
 		public:
-			explicit uninitialized_unique_ptr( const pointer ptr ) noexcept
+			explicit uninitialized_unique_ptr( const pointer ptr, const size_type capacity ) noexcept
 				: m_ptr( ptr )
+				, m_capacity( capacity )
 			{
 			}
 			~uninitialized_unique_ptr() noexcept
 			{
-				::operator delete( static_cast<void*>( this->m_ptr ) );
+				raw_deallocate( this->m_ptr, this->m_capacity );
 			}
 
 			uninitialized_unique_ptr( const uninitialized_unique_ptr& ) = delete;
@@ -634,16 +763,18 @@ namespace mclo
 
 			[[nodiscard]] pointer release() noexcept
 			{
+				m_capacity = 0;
 				return std::exchange( m_ptr, nullptr );
 			}
 
 		private:
 			pointer m_ptr;
+			size_type m_capacity;
 		};
 
 		[[nodiscard]] static uninitialized_unique_ptr allocate_uninitialized( const size_type amount )
 		{
-			return uninitialized_unique_ptr{ static_cast<pointer>( ::operator new( sizeof( value_type ) * amount ) ) };
+			return uninitialized_unique_ptr{ static_cast<pointer>( raw_allocate( amount ) ), amount };
 		}
 
 		[[nodiscard]] static iterator unwrap_iterator( const const_iterator it ) noexcept
@@ -674,14 +805,15 @@ namespace mclo
 		{
 			const size_type old_capacity = m_capacity;
 			const size_type max_capacity = max_size();
+			const size_type half = old_capacity / 2;
 
-			// Growing would overflow
-			if ( old_capacity > max_capacity - static_cast<size_type>( old_capacity / growth_factor ) ) [[unlikely]]
+			// Growing by 1.5x would overflow
+			if ( old_capacity > max_capacity - half ) [[unlikely]]
 			{
 				return max_capacity;
 			}
 
-			const size_type new_capacity = static_cast<size_type>( old_capacity * growth_factor );
+			const size_type new_capacity = static_cast<size_type>( old_capacity + half );
 			return std::max( new_capacity, new_size );
 		}
 
@@ -691,7 +823,7 @@ namespace mclo
 		{
 			if ( count > max_size() - m_size ) [[unlikely]]
 			{
-				throw std::length_error( "New would be greater than max_size" );
+				throw std::length_error( "New size would be greater than max_size" );
 			}
 
 			const size_type new_size = m_size + count;
@@ -708,24 +840,33 @@ namespace mclo
 			insert_callback( first_new_element );
 			uninit_range.set_begin( first_new_element );
 
-			if ( insert_pos == end() )
+			if constexpr (
+				std::is_nothrow_move_constructible_v<value_type> || !std::is_copy_constructible_v<value_type>
+			)
 			{
-				if constexpr (
-					std::is_nothrow_move_constructible_v<value_type> || !std::is_copy_constructible_v<value_type>
-				)
+				if ( insert_pos == end() )
 				{
 					std::uninitialized_move( begin(), end(), new_data );
 				}
 				else
 				{
-					std::uninitialized_copy( begin(), end(), new_data );
+					std::uninitialized_move( begin(), insert_pos, new_data );
+					uninit_range.set_begin( new_data );
+					std::uninitialized_move( insert_pos, end(), uninit_range.end() );
 				}
 			}
 			else
 			{
-				std::uninitialized_move( begin(), insert_pos, new_data );
-				uninit_range.set_begin( new_data );
-				std::uninitialized_move( insert_pos, end(), uninit_range.end() );
+				if ( insert_pos == end() )
+				{
+					std::uninitialized_copy( begin(), end(), new_data );
+				}
+				else
+				{
+					std::uninitialized_copy( begin(), insert_pos, new_data );
+					uninit_range.set_begin( new_data );
+					std::uninitialized_copy( insert_pos, end(), uninit_range.end() );
+				}
 			}
 
 			uninit_range.release();
@@ -738,7 +879,7 @@ namespace mclo
 		{
 			MCLO_DEBUG_ASSERT( m_size == m_capacity, "No unused capacity" );
 
-			return insert_reallocate( pos, 1, [... args = std::forward<Args>( args ) ]( const pointer ptr ) mutable {
+			return insert_reallocate( pos, 1, [ & ]( const pointer ptr ) {
 				std::construct_at( ptr, std::forward<Args>( args )... );
 			} );
 		}
@@ -826,24 +967,28 @@ namespace mclo
 			const size_type existing_modified = static_cast<size_type>( std::distance( insert_pos, old_end ) );
 
 			if ( count < existing_modified )
-			{ // Assign over existing elements
+			{
+				// Assign over existing elements without leaving uninitialized holes on throw
 				std::uninitialized_move( old_end - count, old_end, old_end );
 				m_size += count;
 
 				std::move_backward( insert_pos, old_end - count, old_end );
-				std::destroy( insert_pos, insert_pos + count );
-
-				std::uninitialized_copy_n( std::move( first ), count, insert_pos );
+				std::copy_n( std::move( first ), count, insert_pos );
 			}
 			else
-			{ // No overlapping
-				const iterator moved = insert_pos + count;
-				std::uninitialized_move( insert_pos, old_end, moved );
-				m_size += count;
+			{
+				// Construct suffix past old_end first, move tail past new elements, then assign prefix
+				It mid = first;
+				std::advance( mid, existing_modified );
 
-				std::destroy( insert_pos, old_end );
+				const size_type suffix_count = count - existing_modified;
+				std::uninitialized_copy_n( std::move( mid ), suffix_count, old_end );
+				m_size += suffix_count;
 
-				std::uninitialized_copy_n( std::move( first ), count, insert_pos );
+				std::uninitialized_move( insert_pos, old_end, insert_pos + count );
+				m_size += existing_modified;
+
+				std::copy_n( std::move( first ), existing_modified, insert_pos );
 			}
 		}
 
@@ -883,7 +1028,7 @@ namespace mclo
 			std::swap_ranges( begin(), begin() + overlap_size, larger.begin() );
 
 			const auto larger_remainder_start = larger.begin() + overlap_size;
-			std::uninitialized_copy( larger_remainder_start, larger.end(), end() );
+			std::uninitialized_move( larger_remainder_start, larger.end(), end() );
 			m_size = larger.m_size;
 
 			std::destroy( larger_remainder_start, larger.end() );
@@ -903,7 +1048,7 @@ namespace mclo
 			std::destroy( begin(), end() );
 			if ( !is_internal() )
 			{
-				::operator delete( static_cast<void*>( this->m_data ) );
+				raw_deallocate( this->m_data, this->m_capacity );
 			}
 			this->m_data = new_data;
 			this->m_capacity = new_capacity;
@@ -911,20 +1056,6 @@ namespace mclo
 		}
 
 		static constexpr std::size_t offset = offsetof( detail::small_vector_offset_helper<T>, m_data );
-
-		[[nodiscard]] std::byte* get_first_element() noexcept
-		{
-			return reinterpret_cast<std::byte*>( this ) + offset;
-		}
-		[[nodiscard]] const std::byte* get_first_element() const noexcept
-		{
-			return reinterpret_cast<const std::byte*>( this ) + offset;
-		}
-
-		[[nodiscard]] bool is_internal() const noexcept
-		{
-			return get_first_element() == this->m_data;
-		}
 	};
 
 	template <typename T>
@@ -965,6 +1096,7 @@ namespace mclo
 		}();
 	}
 
+	MCLO_DISABLE_WARNINGS( MCLO_WARNING_ALIGNMENT_PADDING )
 	/// @brief small_vector stores Capacity elements inline on the stack but can grow and allocate on the heap
 	/// additional, mirrors std::vector API
 	/// @details small_vector_base<T> provides a size erased type that provides all the same functions for code generic
@@ -996,6 +1128,7 @@ namespace mclo
 		small_vector() noexcept
 			: base( Capacity )
 		{
+			MCLO_DEBUG_ASSERT( base::get_first_element() == m_buffer, "Inline buffer offset mismatch" );
 		}
 		MCLO_RESTORE_WARNINGS
 
@@ -1005,10 +1138,15 @@ namespace mclo
 			base::operator=( other );
 		}
 
-		small_vector( small_vector&& other ) noexcept
+		small_vector( small_vector&& other ) noexcept( std::is_nothrow_move_constructible_v<T> )
 			: small_vector()
 		{
+			const bool was_heap = !other.is_internal();
 			base::operator=( std::move( other ) );
+			if ( was_heap )
+			{
+				other.reset_to_internal( Capacity );
+			}
 		}
 
 		small_vector& operator=( const small_vector& other )
@@ -1017,9 +1155,19 @@ namespace mclo
 			return *this;
 		}
 
-		small_vector& operator=( small_vector&& other ) noexcept
+		small_vector& operator=(
+			small_vector&& other
+		) noexcept( std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T> )
 		{
-			base::operator=( std::move( other ) );
+			if ( this != &other )
+			{
+				const bool was_heap = !other.is_internal();
+				base::operator=( std::move( other ) );
+				if ( was_heap )
+				{
+					other.reset_to_internal( Capacity );
+				}
+			}
 			return *this;
 		}
 
@@ -1048,20 +1196,56 @@ namespace mclo
 			base::assign( init_list );
 		}
 
-		~small_vector()
+		void shrink_to_fit()
 		{
-			std::destroy( base::begin(), base::end() );
+			if ( !base::is_internal() && base::size() <= Capacity )
+			{
+				base::shrink_to_internal( Capacity );
+				return;
+			}
+			base::shrink_to_fit();
 		}
+
+		void swap(
+			small_vector& other
+		) noexcept( std::is_nothrow_move_constructible_v<T> && std::is_nothrow_swappable_v<T> )
+		{
+			if ( this == &other )
+			{
+				return;
+			}
+			if ( base::is_internal() && !other.is_internal() )
+			{
+				base::swap_internal_with_external( other, Capacity );
+				return;
+			}
+			if ( !base::is_internal() && other.is_internal() )
+			{
+				other.swap_internal_with_external( *this, Capacity );
+				return;
+			}
+			base::swap( other );
+		}
+
+		friend void swap( small_vector& lhs, small_vector& rhs ) noexcept( noexcept( lhs.swap( rhs ) ) )
+		{
+			lhs.swap( rhs );
+		}
+
+		~small_vector() = default;
 
 	private:
 		alignas( T ) std::byte m_buffer[ sizeof( T ) * Capacity ];
 	};
+	MCLO_RESTORE_WARNINGS
 }
 
 namespace std
 {
-	template <typename T, typename U>
-	constexpr auto erase( mclo::small_vector_base<T>& vec, const U& value )
+	/// @brief Erases all elements equal to @p value from @p vec.
+	/// @return Number of elements removed.
+	template <typename T, typename U = T>
+	auto erase( mclo::small_vector_base<T>& vec, const U& value )
 	{
 		const auto old_size = vec.size();
 		auto last = vec.end();
@@ -1069,8 +1253,10 @@ namespace std
 		return old_size - vec.size();
 	}
 
+	/// @brief Erases all elements satisfying @p pred from @p vec.
+	/// @return Number of elements removed.
 	template <typename T, typename Predicate>
-	constexpr auto erase_if( mclo::small_vector_base<T>& vec, Predicate pred )
+	auto erase_if( mclo::small_vector_base<T>& vec, Predicate pred )
 	{
 		const auto old_size = vec.size();
 		auto last = vec.end();

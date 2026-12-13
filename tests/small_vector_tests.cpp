@@ -396,12 +396,15 @@ TEST_CASE( "SmallVector_ShrinkToFitInternal_Noop", "[small_vector]" )
 
 TEST_CASE( "SmallVector_ShrinkToFitExternal_Shrinks", "[small_vector]" )
 {
-	mclo::small_vector<int, 4> vec{ 1, 2, 3, 4, 5, 6 };
-	vec.erase( vec.begin(), vec.begin() + 3 );
+	mclo::small_vector<int, 4> vec{ 1, 2, 3, 4, 5, 6, 7, 8 };
+	vec.erase( vec.begin(), vec.begin() + 3 ); // size 5 > inline capacity 4
 
 	vec.shrink_to_fit();
+	CHECK( 5u == vec.capacity() );
 
-	CHECK( 3u == vec.capacity() );
+	vec.erase( vec.begin(), vec.begin() + 2 ); // size 3 <= inline capacity 4
+	vec.shrink_to_fit();
+	CHECK( 4u == vec.capacity() );
 }
 
 // I did try to test that push_back after resize( max_size() ) throws but that just crashes for using so much
@@ -944,4 +947,242 @@ TEST_CASE( "SmallVector_ByteElementMoveAssignExternal_TakesOwnership", "[small_v
 	CHECK( 5u == dest.size() );
 	CHECK_THAT( dest, RangeEquals( initList ) );
 	CHECK( source.empty() );
+	CHECK( source.capacity() == 4u );
+}
+
+TEST_CASE( "small_vector of tracked objects, erase single element, destroys removed element", "[small_vector]" )
+{
+	int live = 0;
+	struct tracked
+	{
+		int* counter;
+		explicit tracked( int& c ) noexcept
+			: counter( &c )
+		{
+			++( *counter );
+		}
+		tracked( const tracked& other ) noexcept
+			: counter( other.counter )
+		{
+			++( *counter );
+		}
+		tracked( tracked&& other ) noexcept
+			: counter( other.counter )
+		{
+			++( *counter );
+		}
+		tracked& operator=( const tracked& ) noexcept = default;
+		tracked& operator=( tracked&& ) noexcept = default;
+		~tracked()
+		{
+			--( *counter );
+		}
+	};
+
+	{
+		mclo::small_vector<tracked, 4> vec;
+		vec.emplace_back( live );
+		vec.emplace_back( live );
+		vec.emplace_back( live );
+		REQUIRE( live == 3 );
+
+		vec.erase( vec.begin() + 1 );
+
+		CHECK( vec.size() == 2 );
+		CHECK( live == 2 );
+	}
+	CHECK( live == 0 );
+}
+
+TEST_CASE(
+	"small_vector with spare capacity, insert more copies than tail length, preserves displaced elements",
+	"[small_vector]"
+)
+{
+	mclo::small_vector<int, 10> vec{ 1, 2 };
+
+	vec.insert( vec.begin(), 5, 99 );
+
+	CHECK_THAT( vec, RangeEquals( { 99, 99, 99, 99, 99, 1, 2 } ) );
+}
+
+TEST_CASE( "small_vector of strings, insert self-aliased element, duplicates original value", "[small_vector]" )
+{
+	mclo::small_vector<std::string, 8> vec{ "alpha", "beta", "gamma" };
+
+	vec.insert( vec.begin(), 2, vec[ 0 ] );
+
+	CHECK_THAT( vec, RangeEquals( std::vector<std::string>{ "alpha", "alpha", "alpha", "beta", "gamma" } ) );
+}
+
+TEST_CASE(
+	"small_vector, assign from larger pure input iterator range, replaces and appends all elements", "[small_vector]"
+)
+{
+	struct input_it
+	{
+		using difference_type = std::ptrdiff_t;
+		using value_type = int;
+		int current = 0;
+		int operator*() const noexcept
+		{
+			return current;
+		}
+		input_it& operator++() noexcept
+		{
+			++current;
+			return *this;
+		}
+		void operator++( int ) noexcept
+		{
+			++current;
+		}
+		bool operator==( const input_it& other ) const noexcept = default;
+	};
+	static_assert( std::input_iterator<input_it> && !std::forward_iterator<input_it> );
+
+	mclo::small_vector<int, 4> vec{ 10, 20 };
+
+	vec.assign( input_it{ 1 }, input_it{ 7 } );
+
+	CHECK_THAT( vec, RangeEquals( { 1, 2, 3, 4, 5, 6 } ) );
+}
+
+TEST_CASE( "small_vector of overaligned type, grow onto heap, preserves alignment", "[small_vector]" )
+{
+	struct alignas( 64 ) aligned64
+	{
+		std::byte bytes[ 64 ]{};
+	};
+
+	mclo::small_vector<aligned64, 1> vec;
+
+	for ( int i = 0; i < 6; ++i )
+	{
+		vec.emplace_back();
+	}
+
+	CHECK( ( reinterpret_cast<std::uintptr_t>( vec.data() ) % 64 ) == 0 );
+}
+
+TEST_CASE( "two small_vectors of move-only elements with different sizes, swap, exchanges contents", "[small_vector]" )
+{
+	mclo::small_vector<std::unique_ptr<int>, 4> first;
+	first.push_back( std::make_unique<int>( 1 ) );
+
+	mclo::small_vector<std::unique_ptr<int>, 4> second;
+	second.push_back( std::make_unique<int>( 2 ) );
+	second.push_back( std::make_unique<int>( 3 ) );
+	second.push_back( std::make_unique<int>( 4 ) );
+
+	first.swap( second );
+
+	REQUIRE( first.size() == 3 );
+	CHECK( *first[ 0 ] == 2 );
+	CHECK( *first[ 2 ] == 4 );
+	REQUIRE( second.size() == 1 );
+	CHECK( *second[ 0 ] == 1 );
+}
+
+TEST_CASE(
+	"small_vector at capacity, emplace_back with non-copyable lvalue ref, forwards reference without copying",
+	"[small_vector]"
+)
+{
+	struct non_copyable_context
+	{
+		int tag = 0;
+		explicit non_copyable_context( int t ) noexcept
+			: tag( t )
+		{
+		}
+		non_copyable_context( const non_copyable_context& ) = delete;
+	};
+	struct consumer
+	{
+		int* observed = nullptr;
+		explicit consumer( non_copyable_context& context ) noexcept
+			: observed( &context.tag )
+		{
+		}
+	};
+
+	non_copyable_context context{ 77 };
+	mclo::small_vector<consumer, 2> vec;
+	vec.emplace_back( context );
+	vec.emplace_back( context );
+
+	vec.emplace_back( context ); // Triggers reallocation
+
+	REQUIRE( vec.size() == 3 );
+	CHECK( vec[ 2 ].observed == &context.tag );
+}
+
+TEST_CASE( "inline and heap small_vectors, swap, transfers heap buffer without reallocation", "[small_vector]" )
+{
+	mclo::small_vector<int, 4> heap_vec{ 1, 2, 3, 4, 5, 6 };
+	REQUIRE( heap_vec.capacity() > 4 );
+	const int* const original_heap_ptr = heap_vec.data();
+	mclo::small_vector<int, 4> inline_vec{ 10, 20 };
+
+	inline_vec.swap( heap_vec );
+
+	CHECK( inline_vec.data() == original_heap_ptr );
+	CHECK_THAT( inline_vec, RangeEquals( { 1, 2, 3, 4, 5, 6 } ) );
+	CHECK_THAT( heap_vec, RangeEquals( { 10, 20 } ) );
+	CHECK( heap_vec.capacity() == 4 );
+}
+
+TEST_CASE( "cleared heap small_vector, shrink_to_fit, returns to inline capacity", "[small_vector]" )
+{
+	mclo::small_vector<int, 4> vec{ 1, 2, 3, 4, 5 };
+	vec.clear();
+
+	vec.shrink_to_fit();
+
+	CHECK( vec.capacity() == 4 );
+	CHECK( vec.empty() );
+}
+
+TEST_CASE(
+	"small_vector, insert count triggering reallocation, inserts in a single pass without move-assignments",
+	"[small_vector]"
+)
+{
+	int move_assigns = 0;
+	struct counted
+	{
+		int value = 0;
+		int* move_assign_counter = nullptr;
+
+		counted( int v, int& counter ) noexcept
+			: value( v )
+			, move_assign_counter( &counter )
+		{
+		}
+		counted( const counted& ) = default;
+		counted( counted&& ) noexcept = default;
+		counted& operator=( const counted& ) = default;
+		counted& operator=( counted&& other ) noexcept
+		{
+			value = other.value;
+			move_assign_counter = other.move_assign_counter;
+			++( *move_assign_counter );
+			return *this;
+		}
+	};
+
+	mclo::small_vector<counted, 2> vec;
+	vec.emplace_back( 1, move_assigns );
+	vec.emplace_back( 4, move_assigns );
+
+	const auto it = vec.insert( vec.begin() + 1, 2, counted{ 9, move_assigns } );
+
+	REQUIRE( vec.size() == 4 );
+	CHECK( it == vec.begin() + 1 );
+	CHECK( vec[ 0 ].value == 1 );
+	CHECK( vec[ 1 ].value == 9 );
+	CHECK( vec[ 2 ].value == 9 );
+	CHECK( vec[ 3 ].value == 4 );
+	CHECK( move_assigns == 0 );
 }

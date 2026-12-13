@@ -4,11 +4,23 @@
 #include "mclo/container/intrusive_forward_list_hook.hpp"
 #include "mclo/debug/assert.hpp"
 
+#include <concepts>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <ranges>
 #include <type_traits>
 #include <utility>
 
 namespace mclo
 {
+	/// @brief Non-owning intrusive singly linked list mirroring @c std::forward_list.
+	/// @details Elements must derive from @ref intrusive_forward_list_hook<Tag>. The list performs no allocations and
+	/// never destroys its elements; destroying or clearing the list merely unlinks all nodes.
+	/// @tparam T The element type, derived from @ref intrusive_forward_list_hook<Tag>.
+	/// @tparam Tag Optional tag type allowing an element to belong to multiple lists simultaneously.
+	/// @warning Elements must outlive their membership in the list and may only belong to one list per @p Tag at a
+	/// time.
 	template <typename T, typename Tag = void>
 	class intrusive_forward_list
 	{
@@ -32,16 +44,20 @@ namespace mclo
 		using iterator = intrusive_forward_list_iterator<T, Tag>;
 		using const_iterator = intrusive_forward_list_iterator<const T, Tag>;
 
-		intrusive_forward_list() noexcept = default;
+		/// @brief Constructs an empty intrusive forward list.
+		constexpr intrusive_forward_list() noexcept = default;
 
 		intrusive_forward_list( const intrusive_forward_list& other ) = delete;
 		intrusive_forward_list& operator=( const intrusive_forward_list& other ) = delete;
 
-		intrusive_forward_list( intrusive_forward_list&& other ) noexcept
+		/// @brief Move-constructs by transferring the linked chain from @p other.
+		constexpr intrusive_forward_list( intrusive_forward_list&& other ) noexcept
 		{
 			m_head.m_next = std::exchange( other.m_head.m_next, nullptr );
 		}
-		intrusive_forward_list& operator=( intrusive_forward_list&& other ) noexcept
+
+		/// @brief Move-assigns by clearing this list and transferring the linked chain from @p other.
+		constexpr intrusive_forward_list& operator=( intrusive_forward_list&& other ) noexcept
 		{
 			if ( this != &other )
 			{
@@ -51,164 +67,203 @@ namespace mclo
 			return *this;
 		}
 
+		/// @brief Constructs a list linking the elements in [@p first, @p last).
 		template <std::input_iterator It, std::sentinel_for<It> Sentinel>
-		intrusive_forward_list( It first, Sentinel last ) noexcept
+			requires( std::same_as<reference, std::iter_reference_t<It>> )
+		constexpr intrusive_forward_list( It first, Sentinel last )
 		{
 			insert_after( before_begin(), std::move( first ), std::move( last ) );
 		}
 
+		/// @brief Constructs a list linking the elements of @p range.
 		template <std::ranges::input_range Range>
-		intrusive_forward_list( Range&& range ) noexcept
+			requires(
+				!std::same_as<std::remove_cvref_t<Range>, intrusive_forward_list>
+				&& std::same_as<reference, std::ranges::range_reference_t<Range>>
+			)
+		constexpr explicit intrusive_forward_list( Range&& range )
 		{
 			insert_after( before_begin(), std::forward<Range>( range ) );
 		}
 
-		~intrusive_forward_list()
+		/// @brief Unlinks all elements without destroying them.
+		constexpr ~intrusive_forward_list()
 		{
 			clear();
 		}
 
-		[[nodiscard]] iterator begin() noexcept
+		/// @brief Returns an iterator to the first element.
+		[[nodiscard]] constexpr iterator begin() noexcept
 		{
-			return iterator( head() );
+			return iterator( m_head.m_next );
 		}
-		[[nodiscard]] const_iterator begin() const noexcept
+		/// @copydoc begin()
+		[[nodiscard]] constexpr const_iterator begin() const noexcept
 		{
-			return const_iterator( head() );
+			return const_iterator( m_head.m_next );
 		}
-		[[nodiscard]] const_iterator cbegin() const noexcept
+		/// @brief Returns a const iterator to the first element.
+		[[nodiscard]] constexpr const_iterator cbegin() const noexcept
 		{
-			return const_iterator( head() );
+			return const_iterator( m_head.m_next );
 		}
 
-		[[nodiscard]] iterator end() noexcept
+		/// @brief Returns an iterator past the last element.
+		[[nodiscard]] constexpr iterator end() noexcept
 		{
 			return iterator( nullptr );
 		}
-		[[nodiscard]] const_iterator end() const noexcept
+		/// @copydoc end()
+		[[nodiscard]] constexpr const_iterator end() const noexcept
 		{
 			return const_iterator( nullptr );
 		}
-		[[nodiscard]] const_iterator cend() const noexcept
+		/// @brief Returns a const iterator past the last element.
+		[[nodiscard]] constexpr const_iterator cend() const noexcept
 		{
 			return const_iterator( nullptr );
 		}
 
-		[[nodiscard]] iterator before_begin() noexcept
+		/// @brief Returns an iterator before the first element (for use with @c *_after operations).
+		[[nodiscard]] constexpr iterator before_begin() noexcept
 		{
-			return iterator( before_begin_ptr() );
+			return iterator( &m_head );
 		}
-		[[nodiscard]] const_iterator before_begin() const noexcept
+		/// @copydoc before_begin()
+		[[nodiscard]] constexpr const_iterator before_begin() const noexcept
 		{
-			return const_iterator( before_begin_ptr() );
+			return const_iterator( &m_head );
 		}
-		[[nodiscard]] const_iterator cbefore_begin() const noexcept
+		/// @brief Returns a const iterator before the first element.
+		[[nodiscard]] constexpr const_iterator cbefore_begin() const noexcept
 		{
-			return const_iterator( before_begin_ptr() );
+			return const_iterator( &m_head );
 		}
 
-		reference front() noexcept
+		/// @brief Returns a reference to the first element.
+		/// @pre The list must not be empty.
+		[[nodiscard]] constexpr reference front() noexcept
 		{
 			MCLO_DEBUG_ASSERT( !empty(), "Cannot access front of empty forward list" );
 			return *head();
 		}
 
-		const_reference front() const noexcept
+		/// @copydoc front()
+		[[nodiscard]] constexpr const_reference front() const noexcept
 		{
 			MCLO_DEBUG_ASSERT( !empty(), "Cannot access front of empty forward list" );
 			return *head();
 		}
 
-		[[nodiscard]] bool empty() const noexcept
+		/// @brief Returns @c true if the list has no elements.
+		[[nodiscard]] constexpr bool empty() const noexcept
 		{
-			return head() == nullptr;
+			return m_head.m_next == nullptr;
 		}
 
+		/// @brief Replaces the list contents with the elements in [@p first, @p last).
 		template <std::input_iterator It, std::sentinel_for<It> Sentinel>
 			requires( std::same_as<reference, std::iter_reference_t<It>> )
-		void assign( It first, Sentinel last )
+		constexpr void assign( It first, Sentinel last )
 		{
 			clear();
 			insert_after( before_begin(), std::move( first ), std::move( last ) );
 		}
 
+		/// @brief Replaces the list contents with the elements of @p range.
 		template <std::ranges::input_range Range>
 			requires( std::same_as<reference, std::ranges::range_reference_t<Range>> )
-		void assign( Range&& range ) noexcept
+		constexpr void assign( Range&& range )
 		{
-			return assign( std::ranges::begin( range ), std::ranges::end( range ) );
+			assign( std::ranges::begin( range ), std::ranges::end( range ) );
 		}
 
-		void push_front( reference value ) noexcept
+		/// @brief Inserts @p value at the front of the list.
+		constexpr void push_front( reference value ) noexcept
 		{
 			insert_after( before_begin(), value );
 		}
 
-		pointer pop_front() noexcept
+		/// @brief Removes and returns a pointer to the first element, or @c nullptr if empty.
+		constexpr pointer pop_front() noexcept
 		{
-			return cast( unwrap_iterator( erase_after( before_begin() ) ) );
+			hook_type* const detached = m_head.m_next;
+			if ( detached )
+			{
+				m_head.m_next = std::exchange( detached->m_next, nullptr );
+			}
+			return cast( detached );
 		}
 
-		iterator insert_after( const_iterator pos, reference value ) noexcept
+		/// @brief Inserts @p value immediately after @p pos.
+		/// @return Iterator to the inserted element.
+		constexpr iterator insert_after( const_iterator pos, reference value ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( pos != end(), "Cannot insert after end of forward list" );
 			hook_type* const ptr = unwrap_iterator( pos );
 			hook_type* const hook = std::addressof( value );
 			hook->m_next = std::exchange( ptr->m_next, hook );
-			return iterator( cast( hook ) );
+			return iterator( hook );
 		}
 
+		/// @brief Inserts elements in [@p first, @p last) immediately after @p pos.
+		/// @return Iterator to the last inserted element, or @p pos if the range is empty.
 		template <std::input_iterator It, std::sentinel_for<It> Sentinel>
 			requires( std::same_as<reference, std::iter_reference_t<It>> )
-		iterator insert_after( const_iterator pos, It first, Sentinel last ) noexcept
+		constexpr iterator insert_after( const_iterator pos, It first, Sentinel last )
 		{
 			MCLO_DEBUG_ASSERT( pos != end(), "Cannot insert after end of forward list" );
+			hook_type* ptr = unwrap_iterator( pos );
 			if ( first == last )
 			{
-				return pos;
+				return iterator( ptr );
 			}
-			hook_type* ptr = unwrap_iterator( pos );
 			hook_type* const original_next = ptr->m_next;
 			while ( first != last )
 			{
-				hook_type* ref = std::to_address( first++ );
+				hook_type* const ref = std::addressof( *first );
+				++first;
 				ptr->m_next = ref;
 				ptr = ref;
 			}
 			ptr->m_next = original_next;
-			return iterator( cast( ptr ) );
+			return iterator( ptr );
 		}
 
+		/// @brief Inserts elements of @p range immediately after @p pos.
+		/// @return Iterator to the last inserted element, or @p pos if @p range is empty.
 		template <std::ranges::input_range Range>
 			requires( std::same_as<reference, std::ranges::range_reference_t<Range>> )
-		iterator insert_after( const_iterator pos, Range&& range ) noexcept
+		constexpr iterator insert_after( const_iterator pos, Range&& range )
 		{
 			return insert_after( pos, std::ranges::begin( range ), std::ranges::end( range ) );
 		}
 
-		iterator erase_after( const_iterator pos ) noexcept
+		/// @brief Unlinks the element immediately following @p pos.
+		/// @return Iterator to the element following the erased element, or @ref end() if none.
+		constexpr iterator erase_after( const_iterator pos ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( pos != end(), "Cannot erase after end of forward list" );
 			hook_type* const ptr = unwrap_iterator( pos );
-			hook_type* const original_next = ptr->m_next;
 			if ( ptr->m_next )
 			{
 				ptr->m_next = std::exchange( ptr->m_next->m_next, nullptr );
 			}
-			return iterator( cast( original_next ) );
+			return iterator( ptr->m_next );
 		}
 
-		iterator erase_after( const_iterator first, const_iterator last ) noexcept
+		/// @brief Unlinks all elements in the open range (@p first, @p last).
+		/// @return Iterator equal to @p last.
+		constexpr iterator erase_after( const_iterator first, const_iterator last ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( first != end(), "Cannot erase after end of forward list" );
-			MCLO_DEBUG_ASSERT( last != end(), "Cannot erase after end of forward list" );
 			hook_type* ptr = unwrap_iterator( first );
 			hook_type* const last_ptr = unwrap_iterator( last );
 			if ( ptr != last_ptr )
 			{
 				for ( ;; )
 				{
-					const auto next = ptr->m_next;
+					hook_type* const next = ptr->m_next;
 					if ( next == last_ptr )
 					{
 						break;
@@ -216,24 +271,28 @@ namespace mclo
 					ptr->m_next = std::exchange( next->m_next, nullptr );
 				}
 			}
-			return iterator( cast( last_ptr ) );
+			return iterator( last_ptr );
 		}
 
-		void splice_after( const_iterator pos, intrusive_forward_list& other ) noexcept
+		/// @brief Moves all elements from @p other into this list immediately after @p pos.
+		constexpr void splice_after( const_iterator pos, intrusive_forward_list& other ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( this != &other, "Cannot splice in same container" );
 			MCLO_DEBUG_ASSERT( pos != end(), "Cannot splice after end of forward list" );
 			splice_after( pos, other, other.before_begin(), other.end() );
 		}
 
-		void splice_after( const_iterator pos, intrusive_forward_list&& other ) noexcept
+		/// @copydoc splice_after(const_iterator, intrusive_forward_list&)
+		constexpr void splice_after( const_iterator pos, intrusive_forward_list&& other ) noexcept
 		{
 			splice_after( pos, other );
 		}
 
-		void splice_after( const_iterator pos, intrusive_forward_list&, const_iterator it ) noexcept
+		/// @brief Moves the element following @p it from @p other into this list immediately after @p pos.
+		constexpr void splice_after( const_iterator pos, intrusive_forward_list&, const_iterator it ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( pos != end(), "Cannot splice after end of forward list" );
+			MCLO_DEBUG_ASSERT( it != end(), "Cannot splice after end of forward list" );
 
 			hook_type* const insert = unwrap_iterator( pos );
 			hook_type* const prev = unwrap_iterator( it );
@@ -241,7 +300,7 @@ namespace mclo
 			if ( insert != prev )
 			{
 				hook_type* const first = prev->m_next;
-				if ( insert != first )
+				if ( first && insert != first )
 				{
 					prev->m_next = first->m_next;
 					first->m_next = insert->m_next;
@@ -250,16 +309,19 @@ namespace mclo
 			}
 		}
 
-		void splice_after( const_iterator pos, intrusive_forward_list&& other, const_iterator it ) noexcept
+		/// @copydoc splice_after(const_iterator, intrusive_forward_list&, const_iterator)
+		constexpr void splice_after( const_iterator pos, intrusive_forward_list&& other, const_iterator it ) noexcept
 		{
 			splice_after( pos, other, it );
 		}
 
-		void splice_after(
+		/// @brief Moves elements in the open range (@p first, @p last) from @p other into this list after @p pos.
+		constexpr void splice_after(
 			const_iterator pos, intrusive_forward_list&, const_iterator first, const_iterator last
 		) noexcept
 		{
-			if ( first == last )
+			MCLO_DEBUG_ASSERT( pos != end(), "Cannot splice after end of forward list" );
+			if ( first == last || pos == first )
 			{
 				return;
 			}
@@ -291,47 +353,55 @@ namespace mclo
 			unwrapped_pos->m_next = extracted_head;
 		}
 
-		void splice_after(
+		/// @copydoc splice_after(const_iterator, intrusive_forward_list&, const_iterator, const_iterator)
+		constexpr void splice_after(
 			const_iterator pos, intrusive_forward_list&& other, const_iterator first, const_iterator last
 		) noexcept
 		{
 			splice_after( pos, other, first, last );
 		}
 
-		template <typename U>
-		size_type remove( const U& value )
+		/// @brief Removes all elements equal to @p value.
+		/// @return Number of elements removed.
+		template <typename U = T>
+			requires requires( const_reference elem, const U& val ) {
+				{ elem == val } -> std::convertible_to<bool>;
+			}
+		constexpr size_type remove( const U& value )
 		{
 			return remove_if( [ &value ]( const_reference object ) { return object == value; } );
 		}
 
-		template <typename UnaryPredicate>
-		size_type remove_if( UnaryPredicate predicate )
+		/// @brief Removes all elements satisfying @p predicate.
+		/// @return Number of elements removed.
+		template <std::predicate<const_reference> UnaryPredicate>
+		constexpr size_type remove_if( UnaryPredicate predicate )
 		{
 			size_type count = 0;
-			hook_type* before_head = before_begin_ptr();
-			hook_type* head = this->head();
-			while ( head )
+			hook_type* before_head = &m_head;
+			hook_type* node = m_head.m_next;
+			while ( node )
 			{
-				if ( predicate( *cast( head ) ) )
+				if ( std::invoke( predicate, *cast( node ) ) )
 				{
-					head = before_head->m_next = std::exchange( head->m_next, nullptr );
+					node = before_head->m_next = std::exchange( node->m_next, nullptr );
 					++count;
 				}
 				else
 				{
-					before_head = head;
-					head = head->m_next;
+					before_head = node;
+					node = node->m_next;
 				}
 			}
 			return count;
 		}
 
-		void reverse() noexcept
+		/// @brief Reverses the order of elements in the list in-place.
+		constexpr void reverse() noexcept
 		{
 			hook_type* current = m_head.m_next;
 			if ( !current )
 			{
-				// empty forward_list
 				return;
 			}
 
@@ -351,30 +421,34 @@ namespace mclo
 			}
 		}
 
-		size_type unique()
+		/// @brief Removes consecutive duplicate elements compared with @c operator==.
+		/// @return Number of elements removed.
+		constexpr size_type unique()
 		{
 			return unique( std::equal_to<>{} );
 		}
 
-		template <typename BinaryPredicate>
-		size_type unique( BinaryPredicate predicate )
+		/// @brief Removes consecutive duplicate elements for which @p predicate returns @c true.
+		/// @return Number of elements removed.
+		template <std::predicate<const_reference, const_reference> BinaryPredicate>
+		constexpr size_type unique( BinaryPredicate predicate )
 		{
-			hook_type* head = this->head();
+			hook_type* node = m_head.m_next;
 			size_type count = 0;
 
-			if ( head )
+			if ( node )
 			{
-				hook_type* next = head->m_next;
+				hook_type* next = node->m_next;
 				while ( next )
 				{
-					if ( predicate( *cast( head ), *cast( next ) ) )
+					if ( std::invoke( predicate, *cast( node ), *cast( next ) ) )
 					{
-						next = head->m_next = std::exchange( next->m_next, nullptr );
+						next = node->m_next = std::exchange( next->m_next, nullptr );
 						++count;
 					}
 					else
 					{
-						head = next;
+						node = next;
 						next = next->m_next;
 					}
 				}
@@ -383,13 +457,15 @@ namespace mclo
 			return count;
 		}
 
-		void sort()
+		/// @brief Stably sorts the list in ascending order using @c std::less<>.
+		constexpr void sort()
 		{
 			sort( std::less<>{} );
 		}
 
-		template <typename Compare>
-		void sort( Compare comp )
+		/// @brief Stably sorts the list using comparator @p comp.
+		template <std::strict_weak_order<const_reference, const_reference> Compare>
+		constexpr void sort( Compare comp )
 		{
 			// Already sorted if zero or one elements
 			if ( m_head.m_next == nullptr || m_head.m_next->m_next == nullptr )
@@ -433,9 +509,15 @@ namespace mclo
 			swap( bins[ filled - 1 ] );
 		}
 
-		template <typename Compare>
-		void merge( intrusive_forward_list& other, Compare comp )
+		/// @brief Merges sorted list @p other into this sorted list using @p comp.
+		template <std::strict_weak_order<const_reference, const_reference> Compare>
+		constexpr void merge( intrusive_forward_list& other, Compare comp )
 		{
+			if ( this == &other )
+			{
+				return;
+			}
+
 			const const_iterator last( this->cend() );
 			const const_iterator other_last( other.cend() );
 
@@ -446,7 +528,7 @@ namespace mclo
 			{
 				const_iterator ibx_next( other.cbefore_begin() );
 				const_iterator ibx( ibx_next++ );
-				while ( ++( bb_next = bb ) != last && !comp( *ibx_next, *bb_next ) )
+				while ( ++( bb_next = bb ) != last && !std::invoke( comp, *ibx_next, *bb_next ) )
 				{
 					bb = bb_next;
 				}
@@ -462,87 +544,85 @@ namespace mclo
 					{
 						ibx = ibx_next;
 					}
-					while ( ++( ibx_next = ibx ) != other_last && comp( *ibx_next, *bb_next ) );
+					while ( ++( ibx_next = ibx ) != other_last && std::invoke( comp, *ibx_next, *bb_next ) );
 					this->splice_after( bb, other, other.before_begin(), ibx_next );
 				}
 			}
 		}
 
-		template <typename Compare>
-		void merge( intrusive_forward_list&& other, Compare comp )
+		/// @copydoc merge(intrusive_forward_list&, Compare)
+		template <std::strict_weak_order<const_reference, const_reference> Compare>
+		constexpr void merge( intrusive_forward_list&& other, Compare comp )
 		{
-			merge( other, comp );
+			merge( other, std::move( comp ) );
 		}
 
-		void merge( intrusive_forward_list& other )
+		/// @brief Merges sorted list @p other into this sorted list using @c std::less<>.
+		constexpr void merge( intrusive_forward_list& other )
 		{
 			merge( other, std::less<>{} );
 		}
 
-		void merge( intrusive_forward_list&& other )
+		/// @copydoc merge(intrusive_forward_list&)
+		constexpr void merge( intrusive_forward_list&& other )
 		{
 			merge( other );
 		}
 
+		/// @brief Detaches all elements and invokes @p func on each element pointer.
 		template <std::invocable<pointer> Func>
 			requires( std::is_nothrow_invocable_v<Func, pointer> )
-		void consume( Func func ) noexcept
+		constexpr void consume( Func func ) noexcept
 		{
-			hook_type* head = std::exchange( m_head.m_next, nullptr );
-			while ( head )
+			hook_type* node = std::exchange( m_head.m_next, nullptr );
+			while ( node )
 			{
-				hook_type* const next = std::exchange( head->m_next, nullptr );
-				func( cast( head ) );
-				head = next;
+				hook_type* const next = std::exchange( node->m_next, nullptr );
+				std::invoke( func, cast( node ) );
+				node = next;
 			}
 		}
 
-		void clear() noexcept
+		/// @brief Unlinks all elements from the list.
+		constexpr void clear() noexcept
 		{
 			consume( []( pointer ) noexcept {} );
 		}
 
-		void swap( intrusive_forward_list& other ) noexcept
+		/// @brief Swaps the contents of this list with @p other.
+		constexpr void swap( intrusive_forward_list& other ) noexcept
 		{
 			std::swap( m_head.m_next, other.m_head.m_next );
 		}
 
-		friend void swap( intrusive_forward_list& lhs, intrusive_forward_list& rhs ) noexcept
+		/// @brief Swaps the contents of @p lhs and @p rhs.
+		friend constexpr void swap( intrusive_forward_list& lhs, intrusive_forward_list& rhs ) noexcept
 		{
 			lhs.swap( rhs );
 		}
 
 	private:
-		[[nodiscard]] static pointer cast( hook_type* ptr ) noexcept
+		[[nodiscard]] static constexpr pointer cast( hook_type* ptr ) noexcept
 		{
 			return static_cast<pointer>( ptr );
 		}
-		[[nodiscard]] static const_pointer cast( const hook_type* ptr ) noexcept
+		[[nodiscard]] static constexpr const_pointer cast( const hook_type* ptr ) noexcept
 		{
 			return static_cast<const_pointer>( ptr );
 		}
 
-		[[nodiscard]] pointer head() noexcept
+		[[nodiscard]] constexpr pointer head() noexcept
 		{
 			return cast( m_head.m_next );
 		}
-		[[nodiscard]] const_pointer head() const noexcept
+		[[nodiscard]] constexpr const_pointer head() const noexcept
 		{
 			return cast( m_head.m_next );
 		}
 
-		[[nodiscard]] pointer before_begin_ptr() noexcept
+		[[nodiscard]] static constexpr hook_type* unwrap_iterator( const_iterator it ) noexcept
 		{
-			return cast( &m_head );
-		}
-		[[nodiscard]] const_pointer before_begin_ptr() const noexcept
-		{
-			return cast( &m_head );
-		}
-
-		[[nodiscard]] static hook_type* unwrap_iterator( const_iterator it ) noexcept
-		{
-			return const_cast<hook_type*>( static_cast<const hook_type*>( it.m_data ) );
+			return const_cast<hook_type*>( it.m_data );
 		}
 
 		hook_type m_head;
@@ -551,19 +631,23 @@ namespace mclo
 
 namespace std
 {
+	/// @brief Removes all elements equal to @p value from @p list.
+	/// @return Number of elements removed.
 	template <typename T, typename Tag, typename U = T>
-	typename mclo::intrusive_forward_list<T, Tag>::size_type erase(
+	constexpr typename mclo::intrusive_forward_list<T, Tag>::size_type erase(
 		mclo::intrusive_forward_list<T, Tag>& list, const U& value
 	)
 	{
 		return list.remove( value );
 	}
 
+	/// @brief Removes all elements satisfying @p pred from @p list.
+	/// @return Number of elements removed.
 	template <typename T, typename Tag, typename Pred>
-	typename mclo::intrusive_forward_list<T, Tag>::size_type erase_if(
+	constexpr typename mclo::intrusive_forward_list<T, Tag>::size_type erase_if(
 		mclo::intrusive_forward_list<T, Tag>& list, Pred pred
 	)
 	{
-		return list.remove_if( pred );
+		return list.remove_if( std::move( pred ) );
 	}
 }

@@ -1150,3 +1150,59 @@ TEST_CASE( "packed_int_vector, spaceship, diff in boundary-crossing element", "[
 	CHECK( a < b );
 	CHECK( ( a <=> b ) == std::strong_ordering::less );
 }
+
+TEST_CASE( "packed_int_vector, shrink then resize larger, zero-initializes exposed elements", "[packed_int_vector]" )
+{
+	mclo::packed_int_vector<4, std::uint64_t> vec{ 15, 15, 15, 15 };
+
+	vec.resize( 1 );
+	vec.resize( 4 );
+
+	CHECK( vec.get( 0 ) == 15 );
+	CHECK( vec.get( 1 ) == 0 );
+	CHECK( vec.get( 2 ) == 0 );
+	CHECK( vec.get( 3 ) == 0 );
+}
+
+TEST_CASE( "packed_int_vector, clear then resize larger, zero-initializes all elements", "[packed_int_vector]" )
+{
+	mclo::packed_int_vector<4, std::uint64_t> vec{ 12, 12, 12, 12 };
+
+	vec.clear();
+	vec.resize( 4 );
+
+	for ( std::size_t i = 0; i < 4; ++i )
+	{
+		CHECK( vec.get( i ) == 0 );
+	}
+}
+
+TEST_CASE( "packed_int_vector, max_size, returns virtual limit without overflowing", "[packed_int_vector]" )
+{
+	const mclo::packed_int_vector<5, std::uint64_t> vec;
+
+	CHECK( vec.max_size() == std::numeric_limits<std::size_t>::max() / 5 );
+}
+
+TEST_CASE( "packed_int_vector, constexpr operations, evaluate at compile time", "[packed_int_vector]" )
+{
+	constexpr auto sum_constexpr = []() {
+		mclo::packed_int_vector<5, std::uint64_t> vec{ 1, 2, 3 };
+		vec.push_back( 4 );
+		vec.resize( 6 );
+		std::size_t total = 0;
+		vec.for_each( [ & ]( auto x ) noexcept { total += x; } );
+		return total;
+	};
+
+	STATIC_CHECK( sum_constexpr() == 10 );
+}
+
+TEST_CASE(
+	"packed_int_vector with power-of-two bit width, underlying storage, uses no padding word", "[packed_int_vector]"
+)
+{
+	const mclo::packed_int_vector<4, std::uint64_t> vec( 16, 15 );
+
+	CHECK( vec.underlying().size() == 1 );
+}

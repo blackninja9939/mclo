@@ -2,6 +2,13 @@
 
 #include "mclo/container/type_id_set.hpp"
 
+#include <concepts>
+#include <set>
+
+static_assert( std::equality_comparable<mclo::type_id_set<>> );
+static_assert( !std::three_way_comparable<mclo::type_id_set<>> );
+static_assert( std::three_way_comparable<mclo::type_id_set<std::set<mclo::meta::type_id_t>>> );
+
 namespace
 {
 	struct test_type_1;

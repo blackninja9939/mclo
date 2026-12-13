@@ -3,11 +3,13 @@
 #include "mclo/container/span.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/numeric/math.hpp"
+
+#include <algorithm>
 #include <bit>
 #include <climits>
 #include <concepts>
 #include <cstring>
-#include <iosfwd>
+#include <functional>
 #include <iterator>
 #include <ranges>
 #include <stdexcept>
@@ -264,15 +266,18 @@ namespace mclo::detail
 		/// @return Reference to the set
 		constexpr Derived& set() noexcept
 		{
-			if ( std::is_constant_evaluated() )
+			if ( !m_container.empty() )
 			{
-				std::fill( m_container.begin(), m_container.end(), static_cast<underlying_type>( -1 ) );
+				if ( std::is_constant_evaluated() )
+				{
+					std::fill( m_container.begin(), m_container.end(), static_cast<underlying_type>( -1 ) );
+				}
+				else
+				{
+					std::memset( m_container.data(), -1, m_container.size() * sizeof( underlying_type ) );
+				}
+				trim();
 			}
-			else
-			{
-				std::memset( m_container.data(), -1, m_container.size() * sizeof( underlying_type ) );
-			}
-			trim();
 			return as_derived();
 		}
 
@@ -296,13 +301,16 @@ namespace mclo::detail
 		/// @return Reference to the set
 		constexpr Derived& reset() noexcept
 		{
-			if ( std::is_constant_evaluated() )
+			if ( !m_container.empty() )
 			{
-				std::fill( m_container.begin(), m_container.end(), static_cast<underlying_type>( 0 ) );
-			}
-			else
-			{
-				std::memset( m_container.data(), 0, m_container.size() * sizeof( underlying_type ) );
+				if ( std::is_constant_evaluated() )
+				{
+					std::fill( m_container.begin(), m_container.end(), static_cast<underlying_type>( 0 ) );
+				}
+				else
+				{
+					std::memset( m_container.data(), 0, m_container.size() * sizeof( underlying_type ) );
+				}
 			}
 			return as_derived();
 		}
@@ -341,9 +349,14 @@ namespace mclo::detail
 
 		/// @brief Find the first set bit starting from start_pos
 		/// @param start_pos Position to start searching from
-		/// @return Positon of the first set bit, or npos if none set
+		/// @return Position of the first set bit, or npos if none set
 		[[nodiscard]] constexpr size_type find_first_set( const size_type start_pos = 0 ) const noexcept
 		{
+			if ( start_pos >= size() )
+			{
+				return npos;
+			}
+
 			const size_type end = m_container.size();
 			const size_type start_page = start_pos / bits_per_value;
 			size_type start_index = start_pos % bits_per_value;
@@ -364,15 +377,20 @@ namespace mclo::detail
 
 		/// @brief Find the first unset bit starting from start_pos
 		/// @param start_pos Position to start searching from
-		/// @return Positon of the first unset bit, or npos if none set
+		/// @return Position of the first unset bit, or npos if none unset
 		[[nodiscard]] constexpr size_type find_first_unset( const size_type start_pos = 0 ) const noexcept
 		{
+			if ( start_pos >= size() )
+			{
+				return npos;
+			}
+
 			const underlying_type last_mask = get_last_mask();
 			const size_type end = m_container.size() - static_cast<size_type>( last_mask != 0 );
 
 			const size_type start_page = start_pos / bits_per_value;
 			const size_type start_index = start_pos % bits_per_value;
-			underlying_type mask = ( one << start_index ) - 1;
+			underlying_type mask = static_cast<underlying_type>( ( one << start_index ) - 1 );
 
 			for ( size_type page = start_page; page < end; ++page )
 			{
@@ -408,7 +426,7 @@ namespace mclo::detail
 				while ( value )
 				{
 					const int bit_index = std::countr_zero( value );
-					func( ( page * bits_per_value ) + bit_index );
+					std::invoke( func, static_cast<size_type>( ( page * bits_per_value ) + bit_index ) );
 					value &= value - 1; // Clear rightmost set bit
 				}
 			}
@@ -438,6 +456,10 @@ namespace mclo::detail
 			{
 				return false;
 			}
+			if ( size == 0 )
+			{
+				return true;
+			}
 			if ( std::is_constant_evaluated() )
 			{
 				for ( size_type page = 0; page < size; ++page )
@@ -461,10 +483,14 @@ namespace mclo::detail
 		/// @return This set
 		constexpr Derived& operator&=( const Derived& other ) noexcept
 		{
-			for ( size_type page = 0, size = std::min( m_container.size(), other.m_container.size() ); page < size;
-				  ++page )
+			const size_type common = std::min( m_container.size(), other.m_container.size() );
+			for ( size_type page = 0; page < common; ++page )
 			{
 				m_container[ page ] &= other.m_container[ page ];
+			}
+			for ( size_type page = common; page < m_container.size(); ++page )
+			{
+				m_container[ page ] = zero;
 			}
 			return as_derived();
 		}
@@ -490,6 +516,7 @@ namespace mclo::detail
 			{
 				m_container[ page ] |= other.m_container[ page ];
 			}
+			trim();
 			return as_derived();
 		}
 
@@ -514,6 +541,7 @@ namespace mclo::detail
 			{
 				m_container[ page ] ^= other.m_container[ page ];
 			}
+			trim();
 			return as_derived();
 		}
 
@@ -540,32 +568,43 @@ namespace mclo::detail
 		/// @return This set
 		constexpr Derived& operator<<=( size_type pos ) noexcept
 		{
-			const auto size = static_cast<std::ptrdiff_t>( m_container.size() - 1 );
+			if ( m_container.empty() )
+			{
+				return as_derived();
+			}
+			if ( pos >= size() )
+			{
+				return reset();
+			}
+
+			const auto last_index = static_cast<std::ptrdiff_t>( m_container.size() - 1 );
 			const size_type value_shift = pos / bits_per_value;
 
 			// Shift whole values
 			if ( value_shift != 0 )
 			{
-				for ( std::ptrdiff_t index = size; 0 <= index; --index )
+				for ( std::ptrdiff_t index = last_index; 0 <= index; --index )
 				{
 					const size_type type_index = static_cast<size_type>( index );
 					m_container[ type_index ] = static_cast<std::ptrdiff_t>( value_shift ) <= index
 						? m_container[ type_index - value_shift ]
-						: 0;
+						: zero;
 				}
 			}
 
 			// Shift by bits
 			if ( ( pos %= bits_per_value ) != 0 )
 			{
-				for ( std::ptrdiff_t index = size; 0 < index; --index )
+				for ( std::ptrdiff_t index = last_index; 0 < index; --index )
 				{
 					const size_type type_index = static_cast<size_type>( index );
-					m_container[ type_index ] = ( m_container[ type_index ] << pos )
-						| ( m_container[ type_index - 1 ] >> ( bits_per_value - pos ) );
+					m_container[ type_index ] = static_cast<underlying_type>(
+						( m_container[ type_index ] << pos )
+						| ( m_container[ type_index - 1 ] >> ( bits_per_value - pos ) )
+					);
 				}
 
-				m_container[ 0 ] <<= pos;
+				m_container[ 0 ] = static_cast<underlying_type>( m_container[ 0 ] << pos );
 			}
 
 			trim();
@@ -577,32 +616,44 @@ namespace mclo::detail
 		/// @return This set
 		constexpr Derived& operator>>=( size_type pos ) noexcept
 		{
-			const auto size = static_cast<std::ptrdiff_t>( m_container.size() - 1 );
+			if ( m_container.empty() )
+			{
+				return as_derived();
+			}
+			if ( pos >= size() )
+			{
+				return reset();
+			}
+
+			const auto last_index = static_cast<std::ptrdiff_t>( m_container.size() - 1 );
 			const size_type value_shift = pos / bits_per_value;
 
 			// Shift whole values
 			if ( value_shift != 0 )
 			{
-				for ( std::ptrdiff_t index = 0; index <= size; ++index )
+				for ( std::ptrdiff_t index = 0; index <= last_index; ++index )
 				{
 					const size_type type_index = static_cast<size_type>( index );
-					m_container[ type_index ] = static_cast<std::ptrdiff_t>( value_shift ) <= size - index
+					m_container[ type_index ] = static_cast<std::ptrdiff_t>( value_shift ) <= last_index - index
 						? m_container[ type_index + value_shift ]
-						: 0;
+						: zero;
 				}
 			}
 
 			// Shift by bits
 			if ( ( pos %= bits_per_value ) != 0 )
 			{
-				for ( std::ptrdiff_t index = 0; index < size; ++index )
+				for ( std::ptrdiff_t index = 0; index < last_index; ++index )
 				{
 					const size_type type_index = static_cast<size_type>( index );
-					m_container[ type_index ] = ( m_container[ type_index ] >> pos )
-						| ( m_container[ type_index + 1 ] << ( bits_per_value - pos ) );
+					m_container[ type_index ] = static_cast<underlying_type>(
+						( m_container[ type_index ] >> pos )
+						| ( m_container[ type_index + 1 ] << ( bits_per_value - pos ) )
+					);
 				}
 
-				m_container[ static_cast<size_type>( size ) ] >>= pos;
+				m_container[ static_cast<size_type>( last_index ) ] =
+					static_cast<underlying_type>( m_container[ static_cast<size_type>( last_index ) ] >> pos );
 			}
 
 			return as_derived();
@@ -640,7 +691,7 @@ namespace mclo::detail
 			typename CharT = char,
 			typename Traits = std::char_traits<CharT>,
 			typename Allocator = std::allocator<CharT>>
-		constexpr std::basic_string<CharT, Traits, Allocator> to_string(
+		[[nodiscard]] constexpr std::basic_string<CharT, Traits, Allocator> to_string(
 			CharT unset_char = CharT( '0' ), CharT set_char = CharT( '1' )
 		) const
 		{

@@ -2,6 +2,11 @@
 
 namespace mclo
 {
+	/// @brief Base hook class that enables a derived type to participate in an @ref intrusive_forward_list or
+	/// @ref atomic_intrusive_forward_list.
+	/// @details Copying a hooked object leaves its list linkage untouched (the copy is unlinked, and copy-assigning
+	/// does not disturb the target's existing membership).
+	/// @tparam Tag Optional tag type allowing a single class to derive from multiple independent hooks.
 	template <typename Tag = void>
 	class intrusive_forward_list_hook
 	{

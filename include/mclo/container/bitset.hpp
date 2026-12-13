@@ -5,7 +5,6 @@
 #include "mclo/utility/constexpr_hash.hpp"
 
 #include <array>
-#include <cinttypes>
 #include <functional>
 
 namespace mclo
@@ -72,6 +71,7 @@ namespace mclo
 			requires( num_values == 1 )
 			: base( std::array{ value } )
 		{
+			derived_trim();
 		}
 
 		/// @brief Construct from a string like type of unset_char and set_char

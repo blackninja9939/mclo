@@ -11,12 +11,15 @@ namespace mclo
 	template <typename T, typename Tag>
 	class intrusive_forward_list;
 
+	/// @brief Forward iterator over an @ref intrusive_forward_list or @ref atomic_intrusive_forward_list.
+	/// @tparam T Element type (possibly @c const-qualified), derived from @ref intrusive_forward_list_hook.
+	/// @tparam Tag Tag type distinguishing multiple hooks on @p T.
 	template <typename T, typename Tag>
 	class intrusive_forward_list_iterator
 	{
 		using hook_type = intrusive_forward_list_hook<Tag>;
+		using hook_pointer = std::conditional_t<std::is_const_v<T>, const hook_type*, hook_type*>;
 		static_assert( std::derived_from<T, hook_type>, "T must be derived from the intrusive list hook" );
-
 		static_assert( std::is_object_v<T> );
 
 		template <typename, typename>
@@ -35,37 +38,37 @@ namespace mclo
 		using iterator_category = std::forward_iterator_tag;
 		using iterator_concept = std::forward_iterator_tag;
 
-		intrusive_forward_list_iterator() = default;
+		constexpr intrusive_forward_list_iterator() noexcept = default;
 
-		explicit intrusive_forward_list_iterator( const pointer data ) noexcept
+		explicit constexpr intrusive_forward_list_iterator( const hook_pointer data ) noexcept
 			: m_data( data )
 		{
 		}
 
 		template <typename U>
-			requires( same_type<U> )
-		intrusive_forward_list_iterator( const intrusive_forward_list_iterator<U, Tag>& other ) noexcept
-			: m_data( const_cast<pointer>( other.m_data ) )
+			requires( same_type<U> && ( std::is_const_v<T> || !std::is_const_v<U> ))
+		constexpr intrusive_forward_list_iterator( const intrusive_forward_list_iterator<U, Tag>& other ) noexcept
+			: m_data( other.m_data )
 		{
 		}
 
-		[[nodiscard]] reference operator*() const noexcept
+		[[nodiscard]] constexpr reference operator*() const noexcept
 		{
-			return *m_data;
+			return *static_cast<pointer>( m_data );
 		}
 
-		[[nodiscard]] pointer operator->() const noexcept
+		[[nodiscard]] constexpr pointer operator->() const noexcept
 		{
-			return m_data;
+			return static_cast<pointer>( m_data );
 		}
 
-		intrusive_forward_list_iterator& operator++() noexcept
+		constexpr intrusive_forward_list_iterator& operator++() noexcept
 		{
-			m_data = next( *m_data );
+			m_data = m_data->m_next;
 			return *this;
 		}
 
-		intrusive_forward_list_iterator operator++( int ) noexcept
+		constexpr intrusive_forward_list_iterator operator++( int ) noexcept
 		{
 			intrusive_forward_list_iterator temp( *this );
 			++( *this );
@@ -74,17 +77,12 @@ namespace mclo
 
 		template <typename U>
 			requires( same_type<U> )
-		[[nodiscard]] bool operator==( const intrusive_forward_list_iterator<U, Tag>& other ) const noexcept
+		[[nodiscard]] constexpr bool operator==( const intrusive_forward_list_iterator<U, Tag>& other ) const noexcept
 		{
 			return m_data == other.m_data;
 		}
 
 	private:
-		[[nodiscard]] static pointer next( const value_type& value ) noexcept
-		{
-			return static_cast<pointer>( static_cast<const hook_type&>( value ).m_next );
-		}
-
-		pointer m_data = nullptr;
+		hook_pointer m_data = nullptr;
 	};
 }

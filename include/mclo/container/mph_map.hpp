@@ -2,6 +2,10 @@
 
 #include "mclo/container/detail/mph_base.hpp"
 
+#include <functional>
+#include <stdexcept>
+#include <utility>
+
 namespace mclo
 {
 	namespace detail
@@ -50,11 +54,61 @@ namespace mclo
 		/// @brief Finds the element with the given @p key.
 		/// @param key The key to look up.
 		/// @return An iterator to the matching key/value pair, or @c end() if @p key is not present.
-		[[nodiscard]] constexpr typename base::iterator find( const typename base::key_type& key )
+		[[nodiscard]] constexpr typename base::iterator find( const typename base::key_type& key ) noexcept(
+			base::is_nothrow_lookup
+		)
 		{
 			const std::size_t data_index = base::find_data_index( key );
-			const auto it = base::begin() + data_index;
+			const auto it = base::begin() + static_cast<typename base::difference_type>( data_index );
 			return base::equals( base::get_key( *it ), key ) ? it : base::end();
+		}
+
+		/// @brief Returns a reference to the mapped value for @p key, throwing if not found.
+		/// @param key The key to look up.
+		/// @return Reference to the mapped value.
+		/// @throws std::out_of_range If @p key is not present in the map.
+		[[nodiscard]] constexpr mapped_type& at( const typename base::key_type& key )
+		{
+			const auto it = find( key );
+			if ( it == base::end() )
+			{
+				throw std::out_of_range( "Key not found in mph_map" );
+			}
+			return it->second;
+		}
+
+		/// @copydoc at(const typename base::key_type&)
+		[[nodiscard]] constexpr const mapped_type& at( const typename base::key_type& key ) const
+		{
+			const auto it = find( key );
+			if ( it == base::end() )
+			{
+				throw std::out_of_range( "Key not found in mph_map" );
+			}
+			return it->second;
+		}
+
+		/// @brief Returns a reference to the mapped value for @p key.
+		/// @param key The key to look up.
+		/// @return Reference to the mapped value.
+		/// @pre @p key must exist in the map.
+		[[nodiscard]] constexpr mapped_type& operator[]( const typename base::key_type& key ) noexcept(
+			base::is_nothrow_lookup
+		)
+		{
+			const auto it = find( key );
+			MCLO_DEBUG_ASSERT( it != base::end(), "Key not found in mph_map" );
+			return it->second;
+		}
+
+		/// @copydoc operator[](const typename base::key_type&)
+		[[nodiscard]] constexpr const mapped_type& operator[]( const typename base::key_type& key ) const noexcept(
+			base::is_nothrow_lookup
+		)
+		{
+			const auto it = find( key );
+			MCLO_DEBUG_ASSERT( it != base::end(), "Key not found in mph_map" );
+			return it->second;
 		}
 	};
 }

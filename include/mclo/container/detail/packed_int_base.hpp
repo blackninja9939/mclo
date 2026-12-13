@@ -9,8 +9,10 @@
 #include <bit>
 #include <climits>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <numeric>
 
@@ -36,12 +38,12 @@ namespace mclo::detail
 		);
 
 		// Branchless single unaligned load get() at byte_offset = bit_offset / 8, then shift right by
-		// sub_bit = bit_offset % 8. Valid when the loaded sizeof(UnderlyingType) window always
-		// contains all BitWidth bits, even at worst-case sub_bit == 7 (the max of bit_offset % 8).
-		// Condition: BitWidth + 7 <= bits_per_underlying.
-		static constexpr bool use_byte_offset_load =
-			std::endian::native == std::endian::little && ( BitWidth + CHAR_BIT - 1 ) <= bits_per_underlying;
+		// sub_bit = bit_offset % 8. Only needed when values can cross physical word boundaries; when
+		// BitWidth divides bits_per_underlying, get_aligned() is already a single aligned word load
+		// with no branches and no padding word needed.
 		static constexpr bool values_cross_boundaries = ( bits_per_underlying % BitWidth ) != 0;
+		static constexpr bool use_byte_offset_load = values_cross_boundaries
+			&& std::endian::native == std::endian::little && ( BitWidth + CHAR_BIT - 1 ) <= bits_per_underlying;
 
 		// fill() constants
 		static constexpr std::size_t fill_gcd = std::gcd( BitWidth, bits_per_underlying );
@@ -224,15 +226,15 @@ namespace mclo::detail
 		/// @details When values do not cross physical boundaries, processes multiple values per
 		/// physical load with a fully-unrolled inner loop. Otherwise delegates to get().
 		/// @param func Callable invoked as func(value_type) for each element
-		template <typename Func>
-		constexpr void for_each( Func func ) const
+		template <std::invocable<value_type> Func>
+		constexpr void for_each( Func func ) const noexcept( std::is_nothrow_invocable_v<Func&, value_type> )
 		{
 			if constexpr ( values_cross_boundaries )
 			{
 				const size_type sz = size();
 				for ( size_type i = 0; i < sz; ++i )
 				{
-					func( get( i ) );
+					std::invoke( func, get( i ) );
 				}
 			}
 			else
@@ -245,7 +247,7 @@ namespace mclo::detail
 					const underlying_type current = *ptr++;
 					for ( size_type j = 0; j < values_per_physical; ++j )
 					{
-						func( static_cast<value_type>( ( current >> ( j * bit_width ) ) & mask ) );
+						std::invoke( func, static_cast<value_type>( ( current >> ( j * bit_width ) ) & mask ) );
 					}
 					remaining -= values_per_physical;
 				}
@@ -255,7 +257,7 @@ namespace mclo::detail
 					const underlying_type current = *ptr;
 					for ( size_type j = 0; j < remaining; ++j )
 					{
-						func( static_cast<value_type>( ( current >> ( j * bit_width ) ) & mask ) );
+						std::invoke( func, static_cast<value_type>( ( current >> ( j * bit_width ) ) & mask ) );
 					}
 				}
 			}

@@ -2,6 +2,8 @@
 
 #include "mclo/container/detail/mph_base.hpp"
 
+#include <functional>
+
 namespace mclo
 {
 	/// @brief A fixed-size, immutable set built on a minimal perfect hash, ideal for compile-time constant tables.
