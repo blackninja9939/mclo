@@ -7,16 +7,86 @@
 #include "mclo/meta/type_list.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace
 {
+	enum class bool_enum : bool
+	{
+		off = false,
+		on = true,
+	};
+
+	enum class u8_enum : std::uint8_t
+	{
+		a = 0,
+		b = 10,
+		c = 200,
+	};
+
+	enum class i32_enum : std::int32_t
+	{
+		neg = -1000,
+		zero = 0,
+		pos = 1000,
+	};
+
+	enum unscoped_enum
+	{
+		ue_neg = -50,
+		ue_zero = 0,
+		ue_pos = 50,
+	};
+
+	template <typename T>
+	concept can_counting_sort = requires( std::vector<T>& src, std::vector<T>& dst ) {
+		mclo::counting_sort( src.begin(), src.end(), dst.begin() );
+	};
+
+	template <typename T>
+	concept can_radix_sort = requires( std::vector<T>& src, std::vector<T>& dst ) {
+		mclo::radix_sort( src.begin(), src.end(), dst.begin() );
+	};
+
+	static_assert( can_counting_sort<std::uint8_t> );
+	static_assert( can_counting_sort<std::int8_t> );
+	static_assert( can_counting_sort<bool_enum> );
+	static_assert( can_counting_sort<u8_enum> );
+	static_assert( !can_counting_sort<std::uint16_t> );
+	static_assert( !can_counting_sort<std::uint32_t> );
+	static_assert( !can_counting_sort<i32_enum> );
+	static_assert( !can_counting_sort<std::string> );
+
+	static_assert( can_radix_sort<std::uint8_t> );
+	static_assert( can_radix_sort<std::int32_t> );
+	static_assert( can_radix_sort<float> );
+	static_assert( can_radix_sort<double> );
+	static_assert( can_radix_sort<bool_enum> );
+	static_assert( can_radix_sort<u8_enum> );
+	static_assert( can_radix_sort<i32_enum> );
+	static_assert( can_radix_sort<unscoped_enum> );
+	static_assert( !can_radix_sort<std::string> );
+	static_assert( !can_radix_sort<long double> );
+	static_assert( mclo::detail::radix_key_bytes_v<std::int8_t> == 1 );
+	static_assert( mclo::detail::radix_key_bytes_v<std::int16_t> == 2 );
+	static_assert( noexcept( mclo::counting_sort(
+		std::declval<std::array<std::uint8_t, 4>&>(), std::declval<std::array<std::uint8_t, 4>&>()
+	) ) );
+	static_assert( noexcept(
+		mclo::radix_sort( std::declval<std::array<std::int32_t, 4>&>(), std::declval<std::array<std::int32_t, 4>&>() )
+	) );
+
 	template <typename KeyT>
 	struct keyed_value
 	{
@@ -50,6 +120,10 @@ namespace
 		if constexpr ( std::same_as<T, bool> )
 		{
 			return ( index % 3 ) == 0;
+		}
+		else if constexpr ( std::is_enum_v<T> )
+		{
+			return static_cast<T>( make_value<std::underlying_type_t<T>>( index ) );
 		}
 		else if constexpr ( std::integral<T> )
 		{
@@ -88,9 +162,34 @@ namespace
 		}
 	}
 
+	template <typename T>
+	struct sized_ptr_sentinel
+	{
+		const T* end = nullptr;
+
+		constexpr bool operator==( const T* ptr ) const noexcept
+		{
+			return ptr == end;
+		}
+
+		friend constexpr std::ptrdiff_t operator-( const sized_ptr_sentinel s, const T* ptr ) noexcept
+		{
+			return s.end - ptr;
+		}
+
+		friend constexpr std::ptrdiff_t operator-( const T* ptr, const sized_ptr_sentinel s ) noexcept
+		{
+			return ptr - s.end;
+		}
+	};
+
 	// clang-format off
 	using non_bool_test_cases = mclo::meta::type_list<
 		radix_sort_test_case<keyed_value<bool>, extract_key, 257>,
+		radix_sort_test_case<bool_enum, std::identity, 257>,
+		radix_sort_test_case<u8_enum, std::identity, 257>,
+		radix_sort_test_case<i32_enum, std::identity, 257>,
+		radix_sort_test_case<unscoped_enum, std::identity, 257>,
 		radix_sort_test_case<std::uint8_t, std::identity, 257>,
 		radix_sort_test_case<std::int8_t, std::identity, 257>,
 		radix_sort_test_case<std::uint16_t, std::identity, 257>,
@@ -123,6 +222,22 @@ namespace
 		radix_sort_test_case<std::uint32_t, std::identity, 65536>
 	>;
 	// clang-format on
+
+	constexpr std::array<std::int32_t, 5> constexpr_radix_sorted()
+	{
+		std::array<std::int32_t, 5> src{ 1000, -50, 0, -1000, 42 };
+		std::array<std::int32_t, 5> dst{};
+		const auto res = mclo::radix_sort( src.begin(), src.end(), dst.begin() );
+		return res == mclo::radix_sort_result::in_output ? dst : src;
+	}
+
+	constexpr std::array<std::uint8_t, 5> constexpr_counting_sorted()
+	{
+		std::array<std::uint8_t, 5> src{ 200, 3, 255, 0, 42 };
+		std::array<std::uint8_t, 5> dst{};
+		mclo::counting_sort( src.begin(), src.end(), dst.begin() );
+		return dst;
+	}
 }
 
 TEST_CASE( "radix_sort random bool input, radix_sort, same result as std::stable_sort", "[algorithm][radix_sort]" )
@@ -157,6 +272,7 @@ TEMPLATE_LIST_TEST_CASE(
 	constexpr std::size_t data_size = TestType::data_size;
 	std::vector<value_type> source( data_size );
 	fill_sequence( source );
+	std::vector<value_type> expected = source;
 
 	std::vector<value_type> output( data_size );
 	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin(), key_extractor{} );
@@ -164,8 +280,211 @@ TEMPLATE_LIST_TEST_CASE(
 	auto less = []( const value_type& lhs, const value_type& rhs ) {
 		return std::invoke( key_extractor{}, lhs ) < std::invoke( key_extractor{}, rhs );
 	};
-	std::vector<value_type> expected = source;
 	std::stable_sort( expected.begin(), expected.end(), less );
 	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
 	CHECK( actual == expected );
+}
+
+TEST_CASE( "empty range, counting_sort, leaves output empty", "[algorithm][radix_sort]" )
+{
+	std::vector<std::uint8_t> source;
+	std::vector<std::uint8_t> output;
+
+	mclo::counting_sort( source.begin(), source.end(), output.begin() );
+
+	CHECK( output.empty() );
+}
+
+TEST_CASE( "single-element range, counting_sort, writes element to output", "[algorithm][radix_sort]" )
+{
+	std::vector<std::uint8_t> source{ 77 };
+	std::vector<std::uint8_t> output( 1 );
+
+	mclo::counting_sort( source.begin(), source.end(), output.begin() );
+
+	CHECK( output[ 0 ] == 77 );
+}
+
+TEST_CASE( "empty range, radix_sort, returns in_source", "[algorithm][radix_sort]" )
+{
+	std::vector<std::uint32_t> source;
+	std::vector<std::uint32_t> output;
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin() );
+
+	CHECK( result == mclo::radix_sort_result::in_source );
+}
+
+TEST_CASE( "single-element range, radix_sort, returns in_source unchanged", "[algorithm][radix_sort]" )
+{
+	std::vector<std::uint32_t> source{ 12345 };
+	std::vector<std::uint32_t> output( 1, 0 );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin() );
+
+	CHECK( result == mclo::radix_sort_result::in_source );
+	CHECK( source[ 0 ] == 12345 );
+}
+
+TEST_CASE( "duplicate multi-byte keys, radix_sort, preserves relative order", "[algorithm][radix_sort]" )
+{
+	std::vector<keyed_value<std::uint32_t>> source;
+	for ( std::uint32_t i = 0; i < 64; ++i )
+	{
+		source.push_back( { ( i % 4 ) * 0x01010101u, i } );
+	}
+	std::vector<keyed_value<std::uint32_t>> expected = source;
+	std::vector<keyed_value<std::uint32_t>> output( source.size() );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin(), extract_key{} );
+
+	std::stable_sort( expected.begin(), expected.end(), []( const auto& a, const auto& b ) { return a.key < b.key; } );
+	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
+	CHECK( actual == expected );
+}
+
+TEST_CASE(
+	"all equal uint64_t elements, radix_sort, skips all passes and returns in_source", "[algorithm][radix_sort]"
+)
+{
+	std::vector<std::uint64_t> source( 32, 0x123456789ABCDEF0ull );
+	std::vector<std::uint64_t> output( 32, 0 );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin() );
+
+	CHECK( result == mclo::radix_sort_result::in_source );
+	CHECK( source == std::vector<std::uint64_t>( 32, 0x123456789ABCDEF0ull ) );
+}
+
+TEST_CASE(
+	"uint64_t range with one varying byte, radix_sort, skips constant passes and returns in_output",
+	"[algorithm][radix_sort]"
+)
+{
+	std::vector<std::uint64_t> source{ 0xABCD05, 0xABCD01, 0xABCDFF, 0xABCD02 };
+	std::vector<std::uint64_t> output( source.size(), 0 );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin() );
+
+	CHECK( result == mclo::radix_sort_result::in_output );
+	CHECK( output == std::vector<std::uint64_t>{ 0xABCD01, 0xABCD02, 0xABCD05, 0xABCDFF } );
+}
+
+TEST_CASE( "extreme int64_t values, radix_sort, orders min to max", "[algorithm][radix_sort]" )
+{
+	std::vector<std::int64_t> source{
+		0,
+		std::numeric_limits<std::int64_t>::max(),
+		-1,
+		std::numeric_limits<std::int64_t>::min(),
+		1,
+	};
+	std::vector<std::int64_t> expected = source;
+	std::vector<std::int64_t> output( source.size() );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin() );
+
+	std::sort( expected.begin(), expected.end() );
+	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
+	CHECK( actual == expected );
+}
+
+TEST_CASE( "float special values, radix_sort, orders according to IEEE-754 total order", "[algorithm][radix_sort]" )
+{
+	constexpr float inf = std::numeric_limits<float>::infinity();
+	constexpr float denorm = std::numeric_limits<float>::denorm_min();
+	std::vector<float> source{ inf, +0.0f, -denorm, -inf, -0.0f, denorm, -1.0f, 1.0f };
+	std::vector<float> output( source.size() );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin() );
+
+	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
+	REQUIRE( actual.size() == 8 );
+	CHECK( actual[ 0 ] == -inf );
+	CHECK( actual[ 1 ] == -1.0f );
+	CHECK( actual[ 2 ] == -denorm );
+	CHECK( actual[ 3 ] == 0.0f );
+	CHECK( std::signbit( actual[ 3 ] ) ); // -0.0 before +0.0
+	CHECK( actual[ 4 ] == 0.0f );
+	CHECK_FALSE( std::signbit( actual[ 4 ] ) );
+	CHECK( actual[ 5 ] == denorm );
+	CHECK( actual[ 6 ] == 1.0f );
+	CHECK( actual[ 7 ] == inf );
+}
+
+TEST_CASE( "move-only elements, radix_sort, sorts without copying", "[algorithm][radix_sort]" )
+{
+	struct item
+	{
+		std::int32_t key{};
+		std::unique_ptr<int> payload;
+	};
+
+	std::vector<item> source;
+	source.push_back( { 10, std::make_unique<int>( 1 ) } );
+	source.push_back( { -5, std::make_unique<int>( 2 ) } );
+	source.push_back( { 10, std::make_unique<int>( 3 ) } );
+	source.push_back( { -5, std::make_unique<int>( 4 ) } );
+	std::vector<item> output( source.size() );
+
+	const auto result = mclo::radix_sort( source.begin(), source.end(), output.begin(), &item::key );
+
+	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
+	REQUIRE( actual.size() == 4 );
+	CHECK( actual[ 0 ].key == -5 );
+	CHECK( *actual[ 0 ].payload == 2 );
+	CHECK( actual[ 1 ].key == -5 );
+	CHECK( *actual[ 1 ].payload == 4 );
+	CHECK( actual[ 2 ].key == 10 );
+	CHECK( *actual[ 2 ].payload == 1 );
+	CHECK( actual[ 3 ].key == 10 );
+	CHECK( *actual[ 3 ].payload == 3 );
+}
+
+TEST_CASE( "sized sentinel differing from iterator, radix_sort, sorts range", "[algorithm][radix_sort]" )
+{
+	std::array<std::uint16_t, 4> source{ 500, 10, 3000, 20 };
+	std::array<std::uint16_t, 4> output{};
+
+	const auto result = mclo::radix_sort(
+		source.data(), sized_ptr_sentinel<std::uint16_t>{ source.data() + source.size() }, output.data()
+	);
+
+	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
+	CHECK( actual == std::array<std::uint16_t, 4>{ 10, 20, 500, 3000 } );
+}
+
+TEST_CASE( "constexpr arrays, counting_sort and radix_sort, evaluate at compile time", "[algorithm][radix_sort]" )
+{
+	static constexpr auto radix_out = constexpr_radix_sorted();
+	static constexpr auto counting_out = constexpr_counting_sorted();
+
+	STATIC_CHECK( radix_out == std::array<std::int32_t, 5>{ -1000, -50, 0, 42, 1000 } );
+	STATIC_CHECK( counting_out == std::array<std::uint8_t, 5>{ 0, 3, 42, 200, 255 } );
+}
+
+TEST_CASE( "byte array, counting_sort range overload, writes sorted values to destination", "[algorithm][radix_sort]" )
+{
+	std::array<std::uint8_t, 5> source{ 100, 5, 250, 0, 42 };
+	std::array<std::uint8_t, 5> output{};
+
+	mclo::counting_sort( source, output );
+
+	CHECK( output == std::array<std::uint8_t, 5>{ 0, 5, 42, 100, 250 } );
+}
+
+TEST_CASE( "keyed vector, radix_sort range overload with key extractor, stably sorts range", "[algorithm][radix_sort]" )
+{
+	std::vector<keyed_value<std::int32_t>> source{
+		{ 500, 1 },
+		{ -100, 2 },
+		{ 500, 3 },
+		{ 0, 4 },
+	};
+	std::vector<keyed_value<std::int32_t>> output( source.size() );
+
+	const auto result = mclo::radix_sort( source, output, extract_key{} );
+
+	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
+	CHECK( actual == std::vector<keyed_value<std::int32_t>>{ { -100, 2 }, { 0, 4 }, { 500, 1 }, { 500, 3 } } );
 }

@@ -66,6 +66,7 @@ add_executable( tests
 	"packed_int_vector_tests.cpp"
 	"packed_int_array_tests.cpp"
 	"radix_sort_tests.cpp"
+	"unstable_erase_tests.cpp"
 	"triangular_layout_tests.cpp"
 	"shared_library_tests.cpp"
 	"map_lookup_tests.cpp"

@@ -100,7 +100,6 @@ namespace
 	std::vector<T> generate_random_data( const std::size_t n )
 	{
 		std::mt19937 rng( 42 );
-		using dist_type = std::conditional_t<( sizeof( T ) < sizeof( int ) ), int, T>;
 		std::vector<T> data( n );
 		for ( auto&& v : data )
 		{
@@ -123,11 +122,8 @@ namespace
 		{
 			source = original;
 			const auto result = Algorithm::sort( source, output, KeyExtractor{} );
-			if ( result == mclo::radix_sort_result::in_source )
-			{
-				output = std::move( source );
-			}
-			benchmark::DoNotOptimize( output );
+			auto* const sorted_data = result == mclo::radix_sort_result::in_output ? output.data() : source.data();
+			benchmark::DoNotOptimize( sorted_data );
 			benchmark::ClobberMemory();
 		}
 
