@@ -5,6 +5,7 @@ add_executable( tests
 	"fancy_pointer.hpp"
 	"array_tests.cpp"
 	"bit_tests.cpp"
+	"concepts_tests.cpp"
 	"string_util_tests.cpp"
 	"meta_tests.cpp"
 	"mph_tests.cpp"

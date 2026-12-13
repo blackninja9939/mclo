@@ -2,16 +2,22 @@
 
 namespace mclo
 {
-	/// @brief True if T is a specialization of the class template Template
-	/// @tparam T The type to inspect
-	/// @tparam Template The class template to test against
-	template <typename T, template <typename...> class Template>
+	/// @brief @c true if @p T is an exact specialization of the class template @p Template.
+	/// @tparam T The type to inspect.
+	/// @tparam Template The class template to test against.
+	/// @note Does not strip cv-qualifiers or references; use @c std::remove_cvref_t<T> if needed. Only matches
+	/// templates whose parameters are all type parameters.
+	template <typename T, template <typename...> typename Template>
 	constexpr bool is_specialization_of_v = false;
 
-	template <template <typename...> class Template, typename... Args>
+	template <template <typename...> typename Template, typename... Args>
 	constexpr bool is_specialization_of_v<Template<Args...>, Template> = true;
 
-	/// @brief Requires that T is a specialization of Template
-	template <typename T, template <typename...> class Template>
+	/// @brief Requires that @p T is an exact specialization of @p Template.
+	/// @tparam T The type to inspect.
+	/// @tparam Template The class template to test against.
+	/// @note Does not strip cv-qualifiers or references; use @c std::remove_cvref_t<T> if needed. Only matches
+	/// templates whose parameters are all type parameters.
+	template <typename T, template <typename...> typename Template>
 	concept specialization_of = is_specialization_of_v<T, Template>;
 }
