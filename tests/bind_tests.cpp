@@ -150,3 +150,8 @@ TEST_CASE(
 
 	STATIC_CHECK( bound( 3 ) == 123 );
 }
+
+static_assert( noexcept( mclo::bind_front( &subtract, 10 ) ) );
+static_assert( noexcept( mclo::bind_front<&subtract>( 10 ) ) );
+static_assert( noexcept( mclo::bind_back( &subtract, 3 ) ) );
+static_assert( noexcept( mclo::bind_back<&subtract>( 3 ) ) );

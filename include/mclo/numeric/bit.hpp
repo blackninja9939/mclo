@@ -49,6 +49,7 @@ namespace mclo
 	template <std::integral T>
 	[[nodiscard]] constexpr T byteswap( const T value ) noexcept
 	{
+		static_assert( std::has_unique_object_representations_v<T>, "T may not have padding bits" );
 		if constexpr ( sizeof( T ) == 1 )
 		{
 			return value;

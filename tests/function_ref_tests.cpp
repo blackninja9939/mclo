@@ -241,3 +241,41 @@ TEST_CASE(
 
 	CHECK( observed == 33 );
 }
+
+TEST_CASE(
+	"function_ref constructed from free function lvalue, when invoked, calls function directly", "[function_ref]"
+)
+{
+	const mclo::function_ref<int( int )> ref = free_negate;
+
+	CHECK( ref( 8 ) == -8 );
+}
+
+TEST_CASE(
+	"function_ref constructed from lvalue function pointer, reassigning pointer, still invokes original function",
+	"[function_ref]"
+)
+{
+	int ( *fp )( int ) = &free_negate;
+	const mclo::function_ref<int( int )> ref = fp;
+
+	fp = nullptr;
+
+	CHECK( ref( 8 ) == -8 );
+}
+
+TEST_CASE(
+	"function_ref from nontype member pointer and lvalue object pointer, reassigning pointer, still invokes on "
+	"original object",
+	"[function_ref]"
+)
+{
+	counter object{ 10 };
+	counter* ptr = &object;
+	const mclo::function_ref<int( int )> ref( mclo::nontype<&counter::add>, ptr );
+
+	ptr = nullptr;
+
+	CHECK( ref( 5 ) == 15 );
+	CHECK( object.value == 15 );
+}

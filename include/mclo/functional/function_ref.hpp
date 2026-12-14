@@ -174,6 +174,11 @@ namespace mclo::detail
 				!std::is_same_v<std::remove_cvref_t<F>, Derived>
 				&& !detail::nontype_specialization<std::remove_cvref_t<F>>
 				&& !std::is_member_pointer_v<std::remove_reference_t<F>>
+				&& !std::is_function_v<std::remove_reference_t<F>>
+				&& !(
+					std::is_pointer_v<std::remove_reference_t<F>>
+					&& std::is_function_v<std::remove_pointer_t<std::remove_reference_t<F>>>
+				)
 				&& is_invocable_using<target_ref<std::remove_reference_t<F>>>
 			)
 		function_ref_impl( F&& f ) noexcept
@@ -217,7 +222,8 @@ namespace mclo::detail
 
 		template <auto f, typename U>
 			requires(
-				!std::is_rvalue_reference_v<U &&>
+				!std::is_rvalue_reference_v<U &&> && !std::is_pointer_v<std::remove_reference_t<U>>
+				&& !std::is_same_v<std::remove_cvref_t<U>, Derived>
 				&& is_invocable_using<decltype( f ), target_ref<std::remove_reference_t<U>>>
 			)
 		function_ref_impl( nontype_t<f>, U&& obj ) noexcept
