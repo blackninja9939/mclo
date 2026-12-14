@@ -3,6 +3,8 @@
 #include "mclo/platform/compiler_detection.hpp"
 #include "mclo/string/fixed_string.hpp"
 
+#include <string_view>
+
 namespace mclo::meta
 {
 	namespace detail
@@ -26,12 +28,16 @@ namespace mclo::meta
 #error Unsupported compiler
 #endif
 
-			constexpr auto start = function.find( prefix ) + prefix.size();
+			constexpr auto prefix_pos = function.find( prefix );
 			constexpr auto end = function.rfind( suffix );
 
-			static_assert( start < end );
+			static_assert( prefix_pos != std::string_view::npos, "Failed to find type name prefix in signature" );
+			static_assert( end != std::string_view::npos, "Failed to find type name suffix in signature" );
 
-			constexpr auto name = function.substr( start, ( end - start ) );
+			constexpr auto start = prefix_pos + prefix.size();
+			static_assert( start < end, "Invalid type name bounds in signature" );
+
+			constexpr auto name = function.substr( start, end - start );
 			return fixed_string<name.size()>( name );
 		}
 

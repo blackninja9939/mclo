@@ -1,8 +1,9 @@
 #pragma once
 
-#include "type_id.hpp"
+#include "mclo/meta/type_id.hpp"
 
 #include <array>
+#include <cstddef>
 
 namespace mclo::meta
 {
@@ -27,8 +28,13 @@ namespace mclo::meta
 	template <typename... Ts>
 	constexpr bool is_list<type_list<Ts...>> = true;
 
+	/// @brief Concept satisfied by specializations of @ref type_list.
+	/// @tparam T The type to test.
+	template <typename T>
+	concept list = is_list<T>;
+
 	/// @brief True if @p List contains no types.
 	/// @tparam List The @ref type_list to test.
-	template <typename List>
+	template <list List>
 	constexpr bool empty = List::size == 0;
 }

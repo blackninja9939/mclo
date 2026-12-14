@@ -1,20 +1,35 @@
 #pragma once
 
-#include "type_list.hpp"
+#include "mclo/meta/join.hpp"
+#include "mclo/meta/type_list.hpp"
 
-#include <utility>
+#include <cstddef>
+#include <type_traits>
 
 namespace mclo::meta
 {
 	namespace detail
 	{
-		template <typename Indices, typename List>
+		template <std::size_t Amount, typename List>
 		struct repeat_impl;
 
-		template <std::size_t... Indices, typename List>
-		struct repeat_impl<std::index_sequence<Indices...>, List>
+		template <typename... Ts>
+		struct repeat_impl<0, type_list<Ts...>>
 		{
-			using type = meta::join<std::decay_t<decltype( Indices, std::declval<List>() )>...>;
+			using type = type_list<>;
+		};
+
+		template <typename... Ts>
+		struct repeat_impl<1, type_list<Ts...>>
+		{
+			using type = type_list<Ts...>;
+		};
+
+		template <std::size_t Amount, typename... Ts>
+		struct repeat_impl<Amount, type_list<Ts...>>
+		{
+			using half = typename repeat_impl<Amount / 2, type_list<Ts...>>::type;
+			using type = std::conditional_t<( Amount % 2 == 0 ), join<half, half>, join<half, half, type_list<Ts...>>>;
 		};
 	}
 
@@ -23,5 +38,5 @@ namespace mclo::meta
 	/// @tparam Amount The number of times to repeat @p List.
 	/// @tparam List The @ref type_list to repeat.
 	template <std::size_t Amount, typename List>
-	using repeat = typename detail::repeat_impl<std::make_index_sequence<Amount>, List>::type;
+	using repeat = typename detail::repeat_impl<Amount, List>::type;
 }

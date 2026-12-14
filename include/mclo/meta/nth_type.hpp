@@ -1,8 +1,10 @@
 #pragma once
 
-#include "type_list.hpp"
+#include "mclo/meta/type_list.hpp"
+#include "mclo/platform/builtins.hpp"
 
-#include "mclo/concepts/always_false.hpp"
+#include <cstddef>
+#include <utility>
 
 namespace mclo::meta
 {
@@ -11,22 +13,39 @@ namespace mclo::meta
 		template <std::size_t Index, typename List>
 		struct nth_impl;
 
-		template <std::size_t Index>
-		struct nth_impl<Index, type_list<>>
+#if MCLO_HAS_BUILTIN( __type_pack_element )
+		template <std::size_t Index, typename... Ts>
+			requires( Index < sizeof...( Ts ) )
+		struct nth_impl<Index, type_list<Ts...>>
 		{
-			static_assert( mclo::always_false<std::integral_constant<std::size_t, Index>>, "Empty type list" );
+			using type = __type_pack_element<Index, Ts...>;
 		};
-
-		template <typename T, typename... Remaining>
-		struct nth_impl<0, type_list<T, Remaining...>>
+#else
+		template <std::size_t Index, typename T>
+		struct indexed_type
 		{
 			using type = T;
 		};
 
-		template <std::size_t Index, typename T, typename... Remaining>
-		struct nth_impl<Index, type_list<T, Remaining...>> : nth_impl<Index - 1, type_list<Remaining...>>
+		template <typename Indices, typename... Ts>
+		struct indexed_pack;
+
+		template <std::size_t... Indices, typename... Ts>
+		struct indexed_pack<std::index_sequence<Indices...>, Ts...> : indexed_type<Indices, Ts>...
 		{
 		};
+
+		template <std::size_t Index, typename T>
+		indexed_type<Index, T> select_indexed_type( const indexed_type<Index, T>& );
+
+		template <std::size_t Index, typename... Ts>
+			requires( Index < sizeof...( Ts ) )
+		struct nth_impl<Index, type_list<Ts...>>
+		{
+			using pack = indexed_pack<std::index_sequence_for<Ts...>, Ts...>;
+			using type = typename decltype( select_indexed_type<Index>( pack{} ) )::type;
+		};
+#endif
 	}
 
 	/// @brief The type at index @p Index in @p List.

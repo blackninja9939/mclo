@@ -1,8 +1,9 @@
 #pragma once
 
-#include "join.hpp"
-#include "transform.hpp"
-#include "type_list.hpp"
+#include "mclo/meta/apply.hpp"
+#include "mclo/meta/join.hpp"
+#include "mclo/meta/transform.hpp"
+#include "mclo/meta/type_list.hpp"
 
 #include <type_traits>
 

@@ -1,24 +1,22 @@
 #pragma once
 
-#include "type_list.hpp"
+#include "mclo/meta/type_list.hpp"
 
+#include <cstddef>
 #include <type_traits>
 
 namespace mclo::meta
 {
 	namespace detail
 	{
-		template <typename T, std::size_t Index, typename List>
+		template <typename T, typename List>
 		struct count_impl;
 
-		template <typename T, std::size_t Index>
-		struct count_impl<T, Index, type_list<>> : std::integral_constant<std::size_t, Index>
-		{
-		};
-
-		template <typename T, std::size_t Index, typename Head, typename... Ts>
-		struct count_impl<T, Index, type_list<Head, Ts...>>
-			: count_impl<T, Index + std::is_same_v<T, Head>, type_list<Ts...>>
+		template <typename T, typename... Ts>
+		struct count_impl<T, type_list<Ts...>>
+			: std::integral_constant<
+				  std::size_t,
+				  ( std::size_t{ 0 } + ... + static_cast<std::size_t>( std::is_same_v<T, Ts> ) )>
 		{
 		};
 	}
@@ -27,11 +25,11 @@ namespace mclo::meta
 	/// @tparam T The type to count.
 	/// @tparam List The @ref type_list to search.
 	template <typename T, typename List>
-	using count = typename detail::count_impl<T, 0, List>;
+	using count = detail::count_impl<T, List>;
 
 	/// @brief The number of times @p T appears in @p List as a @c std::size_t value.
 	/// @tparam T The type to count.
 	/// @tparam List The @ref type_list to search.
 	template <typename T, typename List>
-	constexpr auto count_v = count<T, List>::value;
+	constexpr std::size_t count_v = count<T, List>::value;
 }

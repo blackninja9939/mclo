@@ -1,33 +1,75 @@
 #pragma once
 
-#include "type_list.hpp"
+#include "mclo/meta/type_list.hpp"
 
 namespace mclo::meta
 {
 	namespace detail
 	{
 		template <typename... Lists>
-		struct join_impl
+		struct join_impl;
+
+		template <>
+		struct join_impl<>
 		{
 			using type = type_list<>;
 		};
 
-		template <typename List>
-		struct join_impl<List>
+		template <typename... Ts>
+		struct join_impl<type_list<Ts...>>
 		{
-			using type = List;
+			using type = type_list<Ts...>;
 		};
 
-		template <typename... Lhs, typename... Rhs>
-		struct join_impl<type_list<Lhs...>, type_list<Rhs...>>
+		template <typename... T1, typename... T2>
+		struct join_impl<type_list<T1...>, type_list<T2...>>
 		{
-			using type = type_list<Lhs..., Rhs...>;
+			using type = type_list<T1..., T2...>;
 		};
 
-		template <typename... Lhs, typename... Rhs, typename... Lists>
-		struct join_impl<type_list<Lhs...>, type_list<Rhs...>, Lists...>
+		template <typename... T1, typename... T2, typename... T3>
+		struct join_impl<type_list<T1...>, type_list<T2...>, type_list<T3...>>
 		{
-			using type = typename join_impl<type_list<Lhs..., Rhs...>, Lists...>::type;
+			using type = type_list<T1..., T2..., T3...>;
+		};
+
+		template <typename... T1, typename... T2, typename... T3, typename... T4>
+		struct join_impl<type_list<T1...>, type_list<T2...>, type_list<T3...>, type_list<T4...>>
+		{
+			using type = type_list<T1..., T2..., T3..., T4...>;
+		};
+
+		template <typename... T1, typename... T2, typename... T3, typename... T4, typename... Rest>
+		struct join_impl<type_list<T1...>, type_list<T2...>, type_list<T3...>, type_list<T4...>, Rest...>
+		{
+			using type =
+				typename join_impl<type_list<T1..., T2..., T3..., T4...>, typename join_impl<Rest...>::type>::type;
+		};
+
+		template <
+			typename... T1,
+			typename... T2,
+			typename... T3,
+			typename... T4,
+			typename... T5,
+			typename... T6,
+			typename... T7,
+			typename... T8,
+			typename... Rest>
+		struct join_impl<
+			type_list<T1...>,
+			type_list<T2...>,
+			type_list<T3...>,
+			type_list<T4...>,
+			type_list<T5...>,
+			type_list<T6...>,
+			type_list<T7...>,
+			type_list<T8...>,
+			Rest...>
+		{
+			using type = typename join_impl<
+				type_list<T1..., T2..., T3..., T4..., T5..., T6..., T7..., T8...>,
+				typename join_impl<Rest...>::type>::type;
 		};
 	}
 

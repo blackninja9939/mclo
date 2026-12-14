@@ -1,6 +1,8 @@
 #pragma once
 
-#include "type_list.hpp"
+#include "mclo/meta/type_list.hpp"
+
+#include <type_traits>
 
 namespace mclo::meta
 {
@@ -20,11 +22,11 @@ namespace mclo::meta
 	/// @tparam Predicate A class template whose @c value member gives the result for a single type.
 	/// @tparam List The @ref type_list to test.
 	template <template <typename...> typename Predicate, typename List>
-	using all_of = typename detail::all_of_impl<Predicate, List>;
+	using all_of = detail::all_of_impl<Predicate, List>;
 
-	/// @brief True if @p F holds for every type in @p List; see @ref all_of.
-	/// @tparam F A class template whose @c value member gives the result for a single type.
+	/// @brief True if @p Predicate holds for every type in @p List; see @ref all_of.
+	/// @tparam Predicate A class template whose @c value member gives the result for a single type.
 	/// @tparam List The @ref type_list to test.
-	template <template <typename...> typename F, typename List>
-	constexpr auto all_of_v = all_of<F, List>::value;
+	template <template <typename...> typename Predicate, typename List>
+	constexpr bool all_of_v = all_of<Predicate, List>::value;
 }

@@ -1,29 +1,47 @@
 #pragma once
 
-#include "type_list.hpp"
+#include "mclo/meta/type_list.hpp"
 
+#include <array>
+#include <cstddef>
 #include <type_traits>
 
 namespace mclo::meta
 {
 	namespace detail
 	{
-		template <typename T, std::size_t Index, typename List>
+		template <typename T, typename... Ts>
+		consteval std::size_t find_type_index() noexcept
+		{
+			if constexpr ( sizeof...( Ts ) == 0 )
+			{
+				return 0;
+			}
+			else
+			{
+				constexpr std::array<bool, sizeof...( Ts )> matches{ std::is_same_v<T, Ts>... };
+				for ( std::size_t index = 0; index < sizeof...( Ts ); ++index )
+				{
+					if ( matches[ index ] )
+					{
+						return index;
+					}
+				}
+				return sizeof...( Ts );
+			}
+		}
+
+		template <typename T, typename List>
 		struct index_of_impl;
 
-		template <typename T, std::size_t Index>
-		struct index_of_impl<T, Index, type_list<>>
+		template <typename T, typename... Ts>
+		struct index_of_impl<T, type_list<Ts...>>
 		{
 		};
 
-		template <typename T, std::size_t Index, typename Head, typename... Ts>
-		struct index_of_impl<T, Index, type_list<Head, Ts...>> : index_of_impl<T, Index + 1, type_list<Ts...>>
-		{
-		};
-
-		template <typename T, std::size_t Index, typename Head, typename... Ts>
-			requires( std::is_same_v<T, Head> )
-		struct index_of_impl<T, Index, type_list<Head, Ts...>> : std::integral_constant<std::size_t, Index>
+		template <typename T, typename... Ts>
+			requires( find_type_index<T, Ts...>() < sizeof...( Ts ) )
+		struct index_of_impl<T, type_list<Ts...>> : std::integral_constant<std::size_t, find_type_index<T, Ts...>()>
 		{
 		};
 	}
@@ -33,11 +51,11 @@ namespace mclo::meta
 	/// @tparam T The type to search for.
 	/// @tparam List The @ref type_list to search.
 	template <typename T, typename List>
-	using index_of = typename detail::index_of_impl<T, 0, List>;
+	using index_of = detail::index_of_impl<T, List>;
 
 	/// @brief The index of the first occurrence of @p T in @p List as a @c std::size_t value.
 	/// @tparam T The type to search for.
 	/// @tparam List The @ref type_list to search.
 	template <typename T, typename List>
-	constexpr auto index_of_v = index_of<T, List>::value;
+	constexpr std::size_t index_of_v = index_of<T, List>::value;
 }
