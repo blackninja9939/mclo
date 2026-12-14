@@ -1,8 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "fancy_pointer.hpp"
+
 #include "mclo/memory/polymorphic.hpp"
 
 #include <numeric>
+#include <string>
 
 namespace
 {
@@ -240,4 +243,60 @@ TEST_CASE(
 
 	CHECK( source.valueless_after_move() );
 	CHECK( moved->get_value() == 77 );
+}
+
+TEST_CASE(
+	"polymorphic with fancy_allocator, construct copy move and destroy, works with fancy pointers", "[polymorphic]"
+)
+{
+	using fancy_poly = mclo::polymorphic<abstract_base, fancy_allocator<abstract_base>>;
+	static_assert( std::same_as<fancy_poly::pointer, fancy_pointer<abstract_base>> );
+
+	fancy_poly first( std::in_place_type<concrete>, 42 );
+	CHECK( first->get_value() == 42 );
+
+	const fancy_poly copied( first );
+	CHECK( copied->get_value() == 42 );
+
+	fancy_poly moved( std::move( first ) );
+	CHECK( first.valueless_after_move() );
+	CHECK( moved->get_value() == 42 );
+
+	moved->set_value( 99 );
+	CHECK( moved->get_value() == 99 );
+	CHECK( copied->get_value() == 42 );
+
+	first = copied;
+	CHECK( first->get_value() == 42 );
+}
+
+TEST_CASE(
+	"polymorphic with non-trivial derived type, constexpr evaluation, succeeds at compile time", "[polymorphic]"
+)
+{
+	struct cx_base
+	{
+		constexpr virtual ~cx_base() = default;
+		constexpr virtual int value() const = 0;
+	};
+	struct cx_derived : cx_base
+	{
+		std::string text;
+		constexpr explicit cx_derived( const char* s )
+			: text( s )
+		{
+		}
+		constexpr int value() const override
+		{
+			return static_cast<int>( text.size() );
+		}
+	};
+
+	constexpr auto eval = []() {
+		mclo::polymorphic<cx_base> a( std::in_place_type<cx_derived>, "hello" );
+		mclo::polymorphic<cx_base> b( a );
+		return a->value() + b->value();
+	};
+
+	STATIC_CHECK( eval() == 10 );
 }

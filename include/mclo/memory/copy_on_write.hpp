@@ -48,8 +48,8 @@ namespace mclo
 		static_assert( std::is_same_v<T, std::remove_cv_t<T>>, "T cannot be cv qualified" );
 
 		template <typename U>
-		static constexpr bool is_convertible_from = !std::is_same_v<std::remove_cvref_t<U>, copy_on_write>
-			&& !std::is_same_v<std::remove_cvref_t<U>, std::in_place_t> && std::is_constructible_v<T, U>;
+		static constexpr bool is_convertible_from =
+			!std::is_same_v<std::remove_cvref_t<U>, std::in_place_t> && std::is_constructible_v<T, U>;
 
 	public:
 		/// @brief The type of the contained value.
@@ -165,7 +165,10 @@ namespace mclo
 		/// @param value The value to store.
 		template <typename U = T>
 		explicit copy_on_write( U&& value )
-			requires( is_convertible_from<U> && std::is_default_constructible_v<allocator_type> )
+			requires(
+				!std::is_same_v<std::remove_cvref_t<U>, copy_on_write> && is_convertible_from<U>
+				&& std::is_default_constructible_v<allocator_type>
+			)
 			: copy_on_write( std::allocator_arg, allocator_type{}, std::forward<U>( value ) )
 		{
 		}
@@ -175,7 +178,7 @@ namespace mclo
 		/// @param value The value to store.
 		template <typename U = T>
 		explicit copy_on_write( std::allocator_arg_t, const Allocator& alloc, U&& value )
-			requires( is_convertible_from<U> )
+			requires( !std::is_same_v<std::remove_cvref_t<U>, copy_on_write> && is_convertible_from<U> )
 			: m_alloc( alloc )
 		{
 			m_ptr = create( m_alloc, std::forward<U>( value ) );
@@ -278,7 +281,7 @@ namespace mclo
 			}
 			else
 			{
-				storage* tmp = create( m_alloc, *other );
+				storage_pointer tmp = create( m_alloc, *other );
 				destroy();
 				m_ptr = tmp;
 			}
@@ -327,7 +330,7 @@ namespace mclo
 			}
 			else
 			{
-				storage* tmp = other.m_ptr->m_counter.load( std::memory_order_acquire ) == 1
+				storage_pointer tmp = other.m_ptr->m_counter.load( std::memory_order_acquire ) == 1
 					? create( m_alloc, std::move( other.m_ptr->m_value ) )
 					: create( m_alloc, std::as_const( other.m_ptr->m_value ) );
 				destroy();
@@ -355,7 +358,7 @@ namespace mclo
 		{
 			if ( valueless_after_move() || m_ptr->m_counter.load( std::memory_order_acquire ) != 1 )
 			{
-				storage* tmp = create( m_alloc, std::forward<U>( other ) );
+				storage_pointer tmp = create( m_alloc, std::forward<U>( other ) );
 				destroy();
 				m_ptr = tmp;
 			}
@@ -381,7 +384,7 @@ namespace mclo
 			MCLO_DEBUG_ASSERT(
 				!valueless_after_move(), "Getting pointer for copy_on_write that is valueless_after_move"
 			);
-			return std::addressof( m_ptr->m_value );
+			return std::pointer_traits<const_pointer>::pointer_to( std::as_const( m_ptr->m_value ) );
 		}
 
 		/// @brief Returns @c true if this instance has been moved from and no longer holds a value.
@@ -437,7 +440,7 @@ namespace mclo
 
 			if ( m_ptr->m_counter.load( std::memory_order_acquire ) > 1 )
 			{
-				storage* tmp = create( m_alloc, std::as_const( m_ptr->m_value ) );
+				storage_pointer tmp = create( m_alloc, std::as_const( m_ptr->m_value ) );
 				destroy();
 				m_ptr = tmp;
 			}
@@ -466,7 +469,7 @@ namespace mclo
 
 			if ( m_ptr->m_counter.load( std::memory_order_acquire ) > 1 )
 			{
-				storage* tmp = create(
+				storage_pointer tmp = create(
 					m_alloc, std::invoke( std::forward<Transform>( transform ), std::as_const( m_ptr->m_value ) )
 				);
 				destroy();
@@ -522,10 +525,11 @@ namespace mclo
 
 		using storage_alloc = typename alloc_traits::template rebind_alloc<storage>;
 		using storage_alloc_traits = typename std::allocator_traits<storage_alloc>;
+		using storage_pointer = typename storage_alloc_traits::pointer;
 
 		void destroy() noexcept
 		{
-			if ( storage* const ptr = std::exchange( m_ptr, nullptr ) )
+			if ( const storage_pointer ptr = std::exchange( m_ptr, nullptr ) )
 			{
 				const long old = ptr->m_counter.fetch_sub( 1, std::memory_order_release );
 				MCLO_DEBUG_ASSERT( old > 0, "Reference count underflow in copy_on_write" );
@@ -535,20 +539,20 @@ namespace mclo
 					alloc_traits::destroy( m_alloc, std::addressof( ptr->m_value ) );
 
 					storage_alloc alloc( m_alloc );
-					storage_alloc_traits::destroy( alloc, ptr );
+					storage_alloc_traits::destroy( alloc, std::to_address( ptr ) );
 					storage_alloc_traits::deallocate( alloc, ptr, 1 );
 				}
 			}
 		}
 
 		template <typename... Ts>
-		[[nodiscard]] static storage* create( allocator_type& allocator, Ts&&... ts )
+		[[nodiscard]] static storage_pointer create( allocator_type& allocator, Ts&&... ts )
 		{
 			storage_alloc alloc( allocator );
-			storage* ptr = storage_alloc_traits::allocate( alloc, 1 );
+			storage_pointer ptr = storage_alloc_traits::allocate( alloc, 1 );
 			try
 			{
-				storage_alloc_traits::construct( alloc, ptr );
+				storage_alloc_traits::construct( alloc, std::to_address( ptr ) );
 
 				try
 				{
@@ -556,7 +560,7 @@ namespace mclo
 				}
 				catch ( ... )
 				{
-					storage_alloc_traits::destroy( alloc, ptr );
+					storage_alloc_traits::destroy( alloc, std::to_address( ptr ) );
 					throw;
 				}
 
@@ -569,7 +573,7 @@ namespace mclo
 			}
 		}
 
-		storage* m_ptr = nullptr;
+		storage_pointer m_ptr = nullptr;
 		MCLO_NO_UNIQUE_ADDRESS allocator_type m_alloc;
 	};
 

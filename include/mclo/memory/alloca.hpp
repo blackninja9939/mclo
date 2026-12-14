@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #endif
 
-#ifdef MCLO_COMPILER_MSVC
+#ifdef MCLO_OS_WINDOWS
 #define MCLO_DETAIL_ALLOCA_RAW _alloca
 #else
 #define MCLO_DETAIL_ALLOCA_RAW alloca

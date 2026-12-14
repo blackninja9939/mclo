@@ -267,12 +267,14 @@ namespace mclo
 		/// @brief Dereferences the stored pointer.
 		/// @pre The stored pointer must be non-null.
 		[[nodiscard]] std::add_lvalue_reference_t<element_type> operator*() const noexcept
+			requires( !std::is_void_v<element_type> )
 		{
 			MCLO_DEBUG_ASSERT( static_cast<bool>( *this ), "Dereferencing null tagged_ptr" );
 			return *get();
 		}
 		/// @brief Accesses members of the pointee through the stored pointer.
 		[[nodiscard]] pointer operator->() const noexcept
+			requires( !std::is_void_v<element_type> )
 		{
 			return get();
 		}
@@ -376,7 +378,7 @@ namespace mclo
 	/// @tparam T The pointee type, deleted via @c delete on destruction.
 	/// @tparam Tag The tag type stored in the spare bits.
 	template <typename T, typename Tag>
-	class tagged_unique_ptr : public tagged_ptr<T, Tag, std::max( alignof( std::max_align_t ), alignof( T ) )>
+	class tagged_unique_ptr : private tagged_ptr<T, Tag, std::max( alignof( std::max_align_t ), alignof( T ) )>
 	{
 		static_assert( !std::is_array_v<T>, "tagged_unique_ptr does not support array types" );
 
@@ -389,9 +391,41 @@ namespace mclo
 		}
 
 	public:
-		using base::base;
+		using element_type = typename base::element_type;
 		using pointer = typename base::pointer;
+		using const_pointer = typename base::const_pointer;
 		using tag_type = typename base::tag_type;
+		using packed_type = typename base::packed_type;
+
+		using base::can_store_tag;
+		using base::clear_tag;
+		using base::get;
+		using base::packed;
+		using base::set_tag;
+		using base::tag;
+		using base::operator*;
+		using base::operator->;
+		using base::operator bool;
+
+		/// @brief Constructs an empty (null) tagged unique pointer with a zero tag.
+		constexpr tagged_unique_ptr() noexcept = default;
+
+		/// @brief Constructs an empty (null) tagged unique pointer with a zero tag.
+		constexpr tagged_unique_ptr( std::nullptr_t ) noexcept
+		{
+		}
+
+		/// @brief Takes ownership of @p ptr with a zero tag.
+		explicit tagged_unique_ptr( pointer ptr ) noexcept
+			: base( ptr )
+		{
+		}
+
+		/// @brief Takes ownership of @p ptr with the given @p tag.
+		tagged_unique_ptr( pointer ptr, const tag_type tag ) noexcept
+			: base( ptr, tag )
+		{
+		}
 
 		tagged_unique_ptr( const tagged_unique_ptr& other ) = delete;
 		tagged_unique_ptr& operator=( const tagged_unique_ptr& other ) = delete;
@@ -489,6 +523,24 @@ namespace mclo
 			}
 		}
 
+		/// @brief Compares two tagged unique pointers for equality of both pointer and tag.
+		[[nodiscard]] friend constexpr bool operator==(
+			const tagged_unique_ptr& lhs, const tagged_unique_ptr& rhs
+		) noexcept
+		{
+			return lhs.packed() == rhs.packed();
+		}
+		/// @brief Compares the stored pointer against null, ignoring the tag.
+		[[nodiscard]] friend constexpr bool operator==( const tagged_unique_ptr& lhs, std::nullptr_t ) noexcept
+		{
+			return !static_cast<bool>( lhs );
+		}
+		/// @brief Compares the stored pointer against a raw pointer, ignoring the tag.
+		[[nodiscard]] friend bool operator==( const tagged_unique_ptr& lhs, const const_pointer rhs ) noexcept
+		{
+			return lhs.get() == rhs;
+		}
+
 		/// @brief Swaps ownership and tags with another @ref tagged_unique_ptr.
 		void swap( tagged_unique_ptr& other ) noexcept
 		{
@@ -529,6 +581,8 @@ namespace mclo
 				: ptr( ptr )
 			{
 			}
+			guard_deleter( const guard_deleter& ) = delete;
+			guard_deleter& operator=( const guard_deleter& ) = delete;
 			~guard_deleter()
 			{
 				delete ptr;

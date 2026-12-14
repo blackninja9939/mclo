@@ -23,10 +23,10 @@ TEST_CASE( "default pointer_variant, is first variant nullptr", "[pointer_varian
 	CHECK_FALSE( var.get<0>() );
 }
 
-TEST_CASE( "pointer_variant, construct with int pointer, is first filled variant", "[pointer_variant]" )
+TEST_CASE( "pointer_variant, construct with index 0 and int pointer, is first filled variant", "[pointer_variant]" )
 {
 	int i = 0;
-	test_variant var( &i );
+	test_variant var( std::in_place_index<0>, &i );
 	CHECK( var.index() == 0 );
 	CHECK( var.get_raw() == &i );
 	CHECK( var.get<0>() == &i );
@@ -176,3 +176,13 @@ TEST_CASE( "two pointer_variants, operator== and std::hash, compare index and po
 	CHECK( std::hash<test_variant>{}( first ) == std::hash<test_variant>{}( second ) );
 	CHECK( std::hash<test_variant>{}( first ) != std::hash<test_variant>{}( different_index ) );
 }
+
+namespace
+{
+	template <typename Variant, typename Ptr>
+	concept can_type_emplace = requires( Variant& v, Ptr p ) { v.emplace( p ); };
+}
+
+static_assert( !std::is_constructible_v<mclo::pointer_variant<int, int>, int*> );
+static_assert( !std::is_assignable_v<mclo::pointer_variant<int, int>&, int*> );
+static_assert( !can_type_emplace<mclo::pointer_variant<int, int>, int*> );

@@ -909,3 +909,8 @@ TEST_CASE(
 
 	CHECK( destroy_calls == 4 );
 }
+
+static_assert( !std::is_copy_constructible_v<mclo::flexible_array<std::unique_ptr<int>>> );
+static_assert( !std::is_copy_assignable_v<mclo::flexible_array<std::unique_ptr<int>>> );
+static_assert( std::is_move_constructible_v<mclo::flexible_array<std::unique_ptr<int>>> );
+static_assert( std::same_as<decltype( mclo::flexible_array<int, std::uint16_t>::max_size() ), std::uint16_t> );

@@ -54,13 +54,26 @@ namespace mclo
 			return;
 		}
 
-		using Elem = typename std::pointer_traits<P>::element_type;
-		using alloc = typename std::allocator_traits<Allocator>::template rebind_alloc<Elem>;
+		using raw_elem = typename std::pointer_traits<P>::element_type;
+		using elem = std::remove_cv_t<raw_elem>;
+		using alloc = typename std::allocator_traits<Allocator>::template rebind_alloc<elem>;
 		using traits = std::allocator_traits<alloc>;
+		using alloc_ptr = typename traits::pointer;
 
 		alloc alloc_instance{ allocator };
-		traits::destroy( alloc_instance, std::to_address( ptr ) );
-		traits::deallocate( alloc_instance, ptr, 1 );
+		elem* const raw_ptr = const_cast<elem*>( std::to_address( ptr ) );
+		alloc_ptr dealloc_ptr = [ & ]() noexcept {
+			if constexpr ( std::same_as<P, alloc_ptr> )
+			{
+				return ptr;
+			}
+			else
+			{
+				return std::pointer_traits<alloc_ptr>::pointer_to( *raw_ptr );
+			}
+		}();
+		traits::destroy( alloc_instance, raw_ptr );
+		traits::deallocate( alloc_instance, dealloc_ptr, 1 );
 	}
 
 	namespace detail
@@ -135,7 +148,13 @@ namespace mclo
 		}
 
 		template <typename U>
-			requires( !std::same_as<U, Allocator> && std::convertible_to<const U&, Allocator> )
+			requires(
+				!std::same_as<U, Allocator>
+				&& std::same_as<
+					std::remove_cv_t<typename std::allocator_traits<U>::value_type>,
+					std::remove_cv_t<typename std::allocator_traits<Allocator>::value_type>>
+				&& std::convertible_to<const U&, Allocator>
+			)
 		constexpr allocation_deleter(
 			const allocation_deleter<U>& other
 		) noexcept( std::is_nothrow_constructible_v<Allocator, const U&> )
@@ -161,7 +180,7 @@ namespace mclo
 	/// @param args The arguments forwarded to the constructor of @p T.
 	/// @return A @c std::unique_ptr owning the constructed object with an allocator-aware deleter.
 	template <typename T, typename Allocator, typename... Args>
-	[[nodiscard]] auto allocate_unique( const Allocator& allocator, Args&&... args )
+	[[nodiscard]] constexpr auto allocate_unique( const Allocator& allocator, Args&&... args )
 	{
 		static_assert( !std::is_array_v<T>, "allocate_unique does not support array types" );
 		using alloc = typename std::allocator_traits<Allocator>::template rebind_alloc<T>;

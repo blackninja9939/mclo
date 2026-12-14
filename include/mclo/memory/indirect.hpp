@@ -48,8 +48,8 @@ namespace mclo
 		static_assert( std::is_same_v<T, std::remove_cv_t<T>>, "T cannot be cv qualified" );
 
 		template <typename U>
-		static constexpr bool is_convertible_from = !std::is_same_v<std::remove_cvref_t<U>, indirect>
-			&& !std::is_same_v<std::remove_cvref_t<U>, std::in_place_t> && std::is_constructible_v<T, U>;
+		static constexpr bool is_convertible_from =
+			!std::is_same_v<std::remove_cvref_t<U>, std::in_place_t> && std::is_constructible_v<T, U>;
 
 	public:
 		using value_type = T;
@@ -125,7 +125,10 @@ namespace mclo
 
 		template <typename U = T>
 		explicit constexpr indirect( U&& value )
-			requires( is_convertible_from<U> && std::is_default_constructible_v<allocator_type> )
+			requires(
+				!std::is_same_v<std::remove_cvref_t<U>, indirect> && is_convertible_from<U>
+				&& std::is_default_constructible_v<allocator_type>
+			)
 			: m_alloc()
 		{
 			m_ptr = create( m_alloc, std::forward<U>( value ) );
@@ -133,7 +136,7 @@ namespace mclo
 
 		template <typename U = T>
 		explicit constexpr indirect( std::allocator_arg_t, const Allocator& alloc, U&& value )
-			requires( is_convertible_from<U> )
+			requires( !std::is_same_v<std::remove_cvref_t<U>, indirect> && is_convertible_from<U> )
 			: m_alloc( alloc )
 		{
 			m_ptr = create( m_alloc, std::forward<U>( value ) );

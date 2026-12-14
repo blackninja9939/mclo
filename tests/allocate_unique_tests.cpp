@@ -114,3 +114,30 @@ TEST_CASE( "unique_ptr with allocation_deleter, default construct, creates empty
 
 	CHECK( ptr == nullptr );
 }
+
+TEST_CASE( "allocation_deleter, converting ctor, rejects Derived-to-Base and handles const pointers", "[memory]" )
+{
+	struct base
+	{
+		virtual ~base() = default;
+		int a = 1;
+	};
+	struct derived : base
+	{
+		int b = 2;
+	};
+
+	static_assert( !std::is_convertible_v<
+				   mclo::allocation_deleter<std::allocator<derived>>,
+				   mclo::allocation_deleter<std::allocator<base>>> );
+	static_assert( !std::is_convertible_v<
+				   std::unique_ptr<derived, mclo::allocation_deleter<std::allocator<derived>>>,
+				   std::unique_ptr<base, mclo::allocation_deleter<std::allocator<base>>>> );
+
+	track_state state = track_state::none;
+	std::allocator<tracker> alloc;
+	const tracker* const const_ptr = mclo::allocator_new<tracker>( alloc, state );
+	CHECK( state == track_state::constructed );
+	mclo::allocator_delete( alloc, const_ptr );
+	CHECK( state == track_state::destroyed );
+}

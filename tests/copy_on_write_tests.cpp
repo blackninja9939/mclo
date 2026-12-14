@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "fancy_pointer.hpp"
+
 #include "mclo/memory/copy_on_write.hpp"
 #include "mclo/platform/warnings.hpp"
 
@@ -845,4 +847,27 @@ TEST_CASE(
 	CHECK( first.valueless_after_move() );
 	CHECK( *sibling == "shared payload string" );
 	CHECK( *moved == "shared payload string" );
+}
+
+TEST_CASE(
+	"copy_on_write with fancy_allocator, share modify copy and move, works with fancy pointers", "[copy_on_write]"
+)
+{
+	using fancy_cow = mclo::copy_on_write<std::string, fancy_allocator<std::string>>;
+	static_assert( std::same_as<fancy_cow::const_pointer, fancy_pointer<const std::string>> );
+
+	fancy_cow first( std::string( "hello" ) );
+	const fancy_cow shared( first );
+	CHECK( first.identical_to( shared ) );
+	CHECK( first->size() == 5 );
+
+	first.modify( []( std::string& s ) { s += " world"; } );
+	CHECK_FALSE( first.identical_to( shared ) );
+	CHECK( *first == "hello world" );
+	CHECK( *shared == "hello" );
+
+	fancy_cow assigned( std::string( "temp" ) );
+	assigned = shared;
+	CHECK( assigned.identical_to( shared ) );
+	CHECK( *assigned == "hello" );
 }

@@ -16,6 +16,7 @@ namespace mclo
 #include "mclo/concepts/specialization_of.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/attributes.hpp"
+#include "mclo/utility/detail/nontrivial_dummy_type.hpp"
 
 #include <concepts>
 #include <cstddef>
@@ -49,14 +50,18 @@ namespace mclo
 		// than the virtual calls? rolling it manually would involve an allocation and virtual calls anyway for a
 		// unique_ptr like type wrapping to do clone etc
 
+		struct control_block;
+		using control_block_pointer =
+			typename std::pointer_traits<typename alloc_traits::pointer>::template rebind<control_block>;
+
 		struct MCLO_NO_VTABLE control_block
 		{
 			typename alloc_traits::pointer m_ptr = nullptr;
 
 			virtual constexpr ~control_block() = default;
 			virtual constexpr void destroy( const Allocator& allocator ) noexcept = 0;
-			virtual constexpr control_block* clone( const Allocator& allocator ) const = 0;
-			virtual constexpr control_block* move( const Allocator& allocator ) = 0;
+			virtual constexpr control_block_pointer clone( const Allocator& allocator ) const = 0;
+			virtual constexpr control_block_pointer move( const Allocator& allocator ) = 0;
 		};
 
 		template <typename U>
@@ -71,11 +76,13 @@ namespace mclo
 			union storage
 			{
 				constexpr storage() noexcept
+					: m_dummy{}
 				{
 				}
 				constexpr ~storage() noexcept
 				{
 				}
+				detail::nontrivial_dummy_type m_dummy;
 				U m_object;
 			};
 			storage m_storage;
@@ -96,17 +103,18 @@ namespace mclo
 				value_traits::destroy( alloc, std::addressof( m_storage.m_object ) );
 
 				control_block_alloc cb_alloc( allocator );
-				auto* self = this;
-				control_block_traits::destroy( cb_alloc, self );
+				using cb_ptr = typename control_block_traits::pointer;
+				cb_ptr self = std::pointer_traits<cb_ptr>::pointer_to( *this );
+				control_block_traits::destroy( cb_alloc, std::to_address( self ) );
 				control_block_traits::deallocate( cb_alloc, self, 1 );
 			}
 
-			constexpr control_block* clone( const Allocator& allocator ) const override
+			constexpr control_block_pointer clone( const Allocator& allocator ) const override
 			{
 				return polymorphic::create<U>( allocator, m_storage.m_object );
 			}
 
-			constexpr control_block* move( const Allocator& allocator ) override
+			constexpr control_block_pointer move( const Allocator& allocator ) override
 			{
 				if constexpr ( std::is_move_constructible_v<U> )
 				{
@@ -114,14 +122,14 @@ namespace mclo
 				}
 				else
 				{
-					return polymorphic::create<U>( allocator, m_storage.m_object );
+					return polymorphic::create<U>( allocator, std::as_const( m_storage.m_object ) );
 				}
 			}
 		};
 
 		template <typename U>
-		static constexpr bool is_convertible_from = !std::is_same_v<std::remove_cvref_t<U>, polymorphic>
-			&& std::derived_from<std::remove_cvref_t<U>, T> && std::is_constructible_v<std::remove_cvref_t<U>, U>
+		static constexpr bool is_convertible_from =
+			std::derived_from<std::remove_cvref_t<U>, T> && std::is_constructible_v<std::remove_cvref_t<U>, U>
 			&& std::is_copy_constructible_v<std::remove_cvref_t<U>>
 			&& !mclo::specialization_of<std::remove_cvref_t<U>, std::in_place_type_t>;
 
@@ -199,14 +207,17 @@ namespace mclo
 
 		template <typename U = T>
 		explicit constexpr polymorphic( U&& value )
-			requires( is_convertible_from<U> && std::is_default_constructible_v<allocator_type> )
+			requires(
+				!std::is_same_v<std::remove_cvref_t<U>, polymorphic> && is_convertible_from<U>
+				&& std::is_default_constructible_v<allocator_type>
+			)
 			: polymorphic( std::allocator_arg, allocator_type{}, std::forward<U>( value ) )
 		{
 		}
 
 		template <typename U = T>
 		explicit constexpr polymorphic( std::allocator_arg_t, const Allocator& alloc, U&& value )
-			requires( is_convertible_from<U> )
+			requires( !std::is_same_v<std::remove_cvref_t<U>, polymorphic> && is_convertible_from<U> )
 			: m_alloc( alloc )
 		{
 			m_control_block = create<std::remove_cvref_t<U>>( m_alloc, std::forward<U>( value ) );
@@ -275,7 +286,7 @@ namespace mclo
 			}
 			else
 			{
-				control_block* tmp = other.m_control_block->clone( update_alloc ? other.m_alloc : m_alloc );
+				control_block_pointer tmp = other.m_control_block->clone( update_alloc ? other.m_alloc : m_alloc );
 				destroy();
 				m_control_block = tmp;
 			}
@@ -314,7 +325,7 @@ namespace mclo
 			}
 			else
 			{
-				control_block* tmp = other.m_control_block->move( m_alloc );
+				control_block_pointer tmp = other.m_control_block->move( m_alloc );
 				destroy();
 				other.destroy();
 				m_control_block = tmp;
@@ -404,25 +415,25 @@ namespace mclo
 	private:
 		constexpr void destroy() noexcept
 		{
-			if ( control_block* const cb = std::exchange( m_control_block, nullptr ) )
+			if ( const control_block_pointer cb = std::exchange( m_control_block, nullptr ) )
 			{
 				cb->destroy( m_alloc );
 			}
 		}
 
 		template <typename U, typename... Ts>
-		[[nodiscard]] constexpr static object_control_block<U>* create( const allocator_type& allocator, Ts&&... ts )
+		[[nodiscard]] constexpr static control_block_pointer create( const allocator_type& allocator, Ts&&... ts )
 		{
 			using control_block_alloc = typename alloc_traits::template rebind_alloc<object_control_block<U>>;
 			using control_block_traits = std::allocator_traits<control_block_alloc>;
 
 			control_block_alloc alloc( allocator );
-			object_control_block<U>* ptr = control_block_traits::allocate( alloc, 1 );
+			typename control_block_traits::pointer ptr = control_block_traits::allocate( alloc, 1 );
 
 			try
 			{
-				control_block_traits::construct( alloc, ptr, allocator, std::forward<Ts>( ts )... );
-				return ptr;
+				control_block_traits::construct( alloc, std::to_address( ptr ), allocator, std::forward<Ts>( ts )... );
+				return std::pointer_traits<control_block_pointer>::pointer_to( static_cast<control_block&>( *ptr ) );
 			}
 			catch ( ... )
 			{
@@ -431,7 +442,7 @@ namespace mclo
 			}
 		}
 
-		control_block* m_control_block = nullptr;
+		control_block_pointer m_control_block = nullptr;
 		MCLO_NO_UNIQUE_ADDRESS allocator_type m_alloc;
 	};
 }

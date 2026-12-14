@@ -162,6 +162,7 @@ namespace mclo
 
 		/// @brief Copy constructor. Copies @p other's elements into a new allocation.
 		flexible_array( const flexible_array& other )
+			requires std::copy_constructible<T>
 			: flexible_array( other, alloc_traits::select_on_container_copy_construction( other.m_allocator ) )
 		{
 		}
@@ -170,6 +171,7 @@ namespace mclo
 		/// @param other The array to copy from.
 		/// @param allocator The allocator to use.
 		flexible_array( const flexible_array& other, const Allocator& allocator )
+			requires std::copy_constructible<T>
 			: m_allocator( allocator )
 		{
 			const Size count = other.size();
@@ -217,6 +219,7 @@ namespace mclo
 
 		/// @brief Copy assignment. Replaces contents with a copy of @p other's elements (strong exception guarantee).
 		flexible_array& operator=( const flexible_array& other )
+			requires std::copy_constructible<T>
 		{
 			if ( this != std::addressof( other ) )
 			{
@@ -305,11 +308,11 @@ namespace mclo
 		}
 
 		/// @brief Returns the maximum number of elements this array can hold without overflowing size calculations.
-		[[nodiscard]] static constexpr std::size_t max_size() noexcept
+		[[nodiscard]] static constexpr size_type max_size() noexcept
 		{
 			const std::size_t max_bytes = std::numeric_limits<std::size_t>::max() - ( sizeof( aligned_buffer ) - 1 );
 			const std::size_t byte_limited = ( max_bytes - data_offset ) / sizeof( T );
-			return std::min<std::size_t>( std::numeric_limits<Size>::max(), byte_limited );
+			return static_cast<size_type>( std::min<std::size_t>( std::numeric_limits<Size>::max(), byte_limited ) );
 		}
 
 		/// @brief Returns a pointer to the elements, or @c nullptr if empty.
@@ -531,10 +534,13 @@ namespace mclo
 				{
 					if constexpr ( !detail::allocator_can_skip_destroy<Allocator, T> )
 					{
-						T* const elements = element_data_for( m_header );
-						for ( Size index = m_constructed; index > 0; --index )
+						if ( m_constructed > 0 )
 						{
-							alloc_traits::destroy( m_alloc, elements + ( index - 1 ) );
+							T* const elements = element_data_for( m_header );
+							for ( Size index = m_constructed; index > 0; --index )
+							{
+								alloc_traits::destroy( m_alloc, elements + ( index - 1 ) );
+							}
 						}
 					}
 					const std::size_t count = total_buffer_count( m_header->m_size );
@@ -546,7 +552,8 @@ namespace mclo
 
 			[[nodiscard]] T* elements() noexcept
 			{
-				return element_data_for( m_header );
+				// Raw unlaundered pointer into uninitialized storage; std::launder requires objects to already exist.
+				return reinterpret_cast<T*>( reinterpret_cast<std::byte*>( m_header ) + data_offset );
 			}
 
 			[[nodiscard]] header_type* release() noexcept

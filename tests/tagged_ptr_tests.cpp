@@ -371,3 +371,18 @@ TEST_CASE( "tagged_ptr with 3-byte struct tag, pack and unpack, preserves pointe
 	CHECK( *ptr == 55 );
 	CHECK( ptr.tag() == expected );
 }
+
+namespace
+{
+	template <typename P>
+	concept can_dereference_tagged = requires( const P& p ) { *p; };
+
+	template <typename P>
+	concept can_arrow_tagged = requires( const P& p ) { p.operator->(); };
+}
+
+static_assert( !std::is_convertible_v<
+			   mclo::tagged_unique_ptr<int, std::uint8_t>&,
+			   mclo::tagged_ptr<int, std::uint8_t, std::max( alignof( std::max_align_t ), alignof( int ) )>&> );
+static_assert( !can_dereference_tagged<mclo::tagged_ptr<const void, std::uint8_t, 4>> );
+static_assert( !can_arrow_tagged<mclo::tagged_ptr<const void, std::uint8_t, 4>> );

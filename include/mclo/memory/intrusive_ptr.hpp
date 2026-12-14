@@ -50,7 +50,7 @@ namespace mclo
 		{
 		}
 		/// @brief Resets to null, releasing the current reference if any.
-		intrusive_ptr& operator=( std::nullptr_t ) noexcept
+		constexpr intrusive_ptr& operator=( std::nullptr_t ) noexcept
 		{
 			reset();
 			return *this;
@@ -58,27 +58,27 @@ namespace mclo
 
 		/// @brief Points at @p ptr and increments its reference count.
 		/// @param ptr The pointer to share ownership of.
-		intrusive_ptr( T* const ptr ) noexcept
+		constexpr intrusive_ptr( T* const ptr ) noexcept
 			: m_ptr( ptr )
 		{
 			add_ref();
 		}
 		/// @brief Points at @p ptr, incrementing its count and releasing the previous reference.
 		/// @param ptr The pointer to share ownership of.
-		intrusive_ptr& operator=( T* const ptr ) noexcept
+		constexpr intrusive_ptr& operator=( T* const ptr ) noexcept
 		{
 			reset( ptr );
 			return *this;
 		}
 
 		/// @brief Copy constructor. Shares ownership and increments the reference count.
-		intrusive_ptr( const intrusive_ptr& other ) noexcept
+		constexpr intrusive_ptr( const intrusive_ptr& other ) noexcept
 			: m_ptr( other.m_ptr )
 		{
 			add_ref();
 		}
 		/// @brief Copy assignment. Shares ownership of @p other, releasing the previous reference.
-		intrusive_ptr& operator=( const intrusive_ptr& other ) noexcept
+		constexpr intrusive_ptr& operator=( const intrusive_ptr& other ) noexcept
 		{
 			reset( other.m_ptr );
 			return *this;
@@ -90,7 +90,7 @@ namespace mclo
 		{
 		}
 		/// @brief Move assignment. Transfers ownership from @p other and releases the previous reference.
-		intrusive_ptr& operator=( intrusive_ptr&& other ) noexcept
+		constexpr intrusive_ptr& operator=( intrusive_ptr&& other ) noexcept
 		{
 			if ( this != std::addressof( other ) )
 			{
@@ -102,7 +102,7 @@ namespace mclo
 		/// @brief Converting copy constructor from a pointer to a convertible type @p U.
 		template <typename U>
 			requires( std::convertible_to<U*, T*> )
-		intrusive_ptr( const intrusive_ptr<U>& other ) noexcept
+		constexpr intrusive_ptr( const intrusive_ptr<U>& other ) noexcept
 			: m_ptr( other.m_ptr )
 		{
 			add_ref();
@@ -110,7 +110,7 @@ namespace mclo
 		/// @brief Converting copy assignment from a pointer to a convertible type @p U.
 		template <typename U>
 			requires( std::convertible_to<U*, T*> )
-		intrusive_ptr& operator=( const intrusive_ptr<U>& other ) noexcept
+		constexpr intrusive_ptr& operator=( const intrusive_ptr<U>& other ) noexcept
 		{
 			reset( other.m_ptr );
 			return *this;
@@ -126,7 +126,7 @@ namespace mclo
 		/// @brief Converting move assignment from a pointer to a convertible type @p U.
 		template <typename U>
 			requires( std::convertible_to<U*, T*> )
-		intrusive_ptr& operator=( intrusive_ptr<U>&& other ) noexcept
+		constexpr intrusive_ptr& operator=( intrusive_ptr<U>&& other ) noexcept
 		{
 			reset_maintain_refs( other.detach() );
 			return *this;
@@ -168,7 +168,7 @@ namespace mclo
 		}
 
 		/// @brief Releases the held reference and becomes null.
-		void reset() noexcept
+		constexpr void reset() noexcept
 		{
 			if ( T* const old = std::exchange( m_ptr, nullptr ) )
 			{
@@ -177,14 +177,14 @@ namespace mclo
 		}
 
 		/// @brief Releases the held reference and becomes null.
-		void reset( std::nullptr_t ) noexcept
+		constexpr void reset( std::nullptr_t ) noexcept
 		{
 			reset();
 		}
 
 		/// @brief Points at @p ptr, incrementing its count and releasing the previous reference.
 		/// @param ptr The pointer to share ownership of.
-		void reset( T* ptr ) noexcept
+		constexpr void reset( T* ptr ) noexcept
 		{
 			// If same pointer then we'd decrement our ref count, then increment it again, so
 			// we can early out
@@ -208,7 +208,7 @@ namespace mclo
 		/// @brief Adopts @p ptr without incrementing its count, releasing the previous reference.
 		/// @details Use to take over an existing reference (for example one returned by @ref detach).
 		/// @param ptr The pointer whose reference to take over.
-		void reset_maintain_refs( T* ptr ) noexcept
+		constexpr void reset_maintain_refs( T* ptr ) noexcept
 		{
 			// No early out as if ptr == m_ptr we still want to remove our current ref count
 			// before taking over ownership of its
@@ -279,7 +279,7 @@ namespace mclo
 		}
 
 	private:
-		void add_ref() noexcept
+		constexpr void add_ref() noexcept
 		{
 			if ( m_ptr )
 			{

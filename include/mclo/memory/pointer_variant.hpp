@@ -53,9 +53,9 @@ namespace mclo
 		constexpr pointer_variant() noexcept = default;
 
 		/// @brief Constructs holding @p ptr, deducing the active alternative from @p T.
-		/// @param ptr The pointer to store. @p T must appear in @p Ts.
+		/// @param ptr The pointer to store. @p T must appear in @p Ts exactly once.
 		template <typename T>
-			requires( meta::count_v<T, ptr_alternatives> >= 1 )
+			requires( meta::count_v<T, ptr_alternatives> == 1 )
 		explicit pointer_variant( T* const ptr ) noexcept
 			: m_ptr( ptr, tag_v<T> )
 		{
@@ -72,9 +72,9 @@ namespace mclo
 		}
 
 		/// @brief Stores @p ptr, switching the active alternative to @p T.
-		/// @param ptr The pointer to store. @p T must appear in @p Ts.
+		/// @param ptr The pointer to store. @p T must appear in @p Ts exactly once.
 		template <typename T>
-			requires( meta::count_v<T, ptr_alternatives> >= 1 )
+			requires( meta::count_v<T, ptr_alternatives> == 1 )
 		pointer_variant& operator=( T* const ptr ) noexcept
 		{
 			emplace( ptr );
@@ -100,9 +100,9 @@ namespace mclo
 		}
 
 		/// @brief Stores @p ptr, switching the active alternative to @p T.
-		/// @param ptr The pointer to store. @p T must appear in @p Ts.
+		/// @param ptr The pointer to store. @p T must appear in @p Ts exactly once.
 		template <typename T>
-			requires( meta::count_v<T, ptr_alternatives> >= 1 )
+			requires( meta::count_v<T, ptr_alternatives> == 1 )
 		void emplace( T* const ptr ) noexcept
 		{
 			m_ptr.reset( ptr, tag_v<T> );
