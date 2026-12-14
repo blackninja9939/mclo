@@ -1,34 +1,38 @@
 #pragma once
 
+#include "mclo/debug/assert.hpp"
 #include "mclo/numeric/saturated_math.hpp"
 #include "mclo/utility/from_underlying.hpp"
 
-#include <cinttypes>
+#include <compare>
 #include <concepts>
+#include <cstdint>
+#include <functional>
 #include <limits>
 
 namespace mclo
 {
 	/// @brief Represents a Float object as normalized between 0.0 and 1.0 using an Underlying unsigned integer,
-	/// saturates input value and arithmetic to maintain nomralization invariant
-	/// @tparam Intermediary unsigned_integral type used for multiplication and division to prevent overflow, must be
-	/// larger type than Underlying
-	/// @tparam Underlying unsigned_integral type used to store the representation of the normalized value
+	/// saturates input value and arithmetic to maintain normalization invariant
 	/// @tparam Float floating_point type to be normalized, only digits that can fit into the Underlying are preserved
 	/// in instances of 1 / Underlying::max
-	template <std::floating_point Float, std::unsigned_integral Underlying, std::unsigned_integral Intermediary>
+	/// @tparam Underlying unsigned_integral type used to store the representation of the normalized value
+	/// @tparam Intermediary unsigned_integral type used for multiplication and division to prevent overflow, must be
+	/// at least twice as wide as Underlying
+	template <std::floating_point Float, standard_unsigned_integral Underlying, standard_unsigned_integral Intermediary>
 	class normalized_float
 	{
 		static_assert(
-			sizeof( Intermediary ) > sizeof( Underlying ),
-			"Intermediary must be larger than underlying to fit a multiplication result"
+			sizeof( Intermediary ) >= 2 * sizeof( Underlying ),
+			"Intermediary must be at least twice as wide as underlying to fit a multiplication result"
 		);
 
 		static constexpr Underlying scale = std::numeric_limits<Underlying>::max();
 
 		[[nodiscard]] static constexpr Float clamp( const Float value ) noexcept
 		{
-			return value < Float( 0.0 ) ? Float( 0.0 ) : value > Float( 1.0 ) ? Float( 1.0 ) : value;
+			// Ordered so NaN (which fails > 0.0) cleanly maps to 0.0 instead of triggering UB on integer cast.
+			return value > Float( 0.0 ) ? ( value < Float( 1.0 ) ? value : Float( 1.0 ) ) : Float( 0.0 );
 		}
 
 	public:
@@ -65,10 +69,7 @@ namespace mclo
 			return m_value;
 		}
 
-		[[nodiscard]] constexpr auto operator<=>( const normalized_float other ) const noexcept
-		{
-			return m_value <=> other.m_value;
-		}
+		[[nodiscard]] constexpr auto operator<=>( const normalized_float& other ) const noexcept = default;
 
 		[[nodiscard]] constexpr friend normalized_float operator+(
 			const normalized_float lhs, const normalized_float rhs
@@ -88,7 +89,6 @@ namespace mclo
 			const normalized_float lhs, const normalized_float rhs
 		) noexcept
 		{
-			// cast truncates overflow value back into saturated range directly
 			const auto full = static_cast<Intermediary>( lhs.m_value ) * static_cast<Intermediary>( rhs.m_value );
 			return { from_underlying, static_cast<Underlying>( full / scale ) };
 		}
@@ -97,27 +97,24 @@ namespace mclo
 			const normalized_float lhs, const Underlying rhs
 		) noexcept
 		{
-			// cast truncates overflow value back into saturated range directly
-			const auto full = static_cast<Intermediary>( lhs.m_value ) * static_cast<Intermediary>( rhs );
-			return { from_underlying, static_cast<Underlying>( full ) };
+			return { from_underlying, mclo::saturating_mul( lhs.m_value, rhs ) };
 		}
 
 		[[nodiscard]] constexpr friend normalized_float operator*(
 			const Underlying lhs, const normalized_float rhs
 		) noexcept
 		{
-			// cast truncates overflow value back into saturated range directly
-			const auto full = static_cast<Intermediary>( lhs ) * static_cast<Intermediary>( rhs.m_value );
-			return { from_underlying, static_cast<Underlying>( full ) };
+			return { from_underlying, mclo::saturating_mul( lhs, rhs.m_value ) };
 		}
 
 		[[nodiscard]] constexpr friend normalized_float operator/(
 			const normalized_float lhs, const normalized_float rhs
 		) noexcept
 		{
-			// If lhs > rhs then division will result in a multiplication so we must saturate back
+			MCLO_DEBUG_ASSERT( rhs.m_value != 0, "Division by zero" );
+			// If lhs > rhs then division will result in a value > 1.0 so we must saturate back
 			const auto full =
-				static_cast<Intermediary>( lhs.m_value ) * scale / ( static_cast<Intermediary>( rhs.m_value ) );
+				static_cast<Intermediary>( lhs.m_value ) * scale / static_cast<Intermediary>( rhs.m_value );
 			return { from_underlying, mclo::saturating_cast<Underlying>( full ) };
 		}
 
@@ -125,43 +122,44 @@ namespace mclo
 			const normalized_float lhs, const Underlying rhs
 		) noexcept
 		{
+			MCLO_DEBUG_ASSERT( rhs != 0, "Division by zero" );
 			// Integer division truncates to zero and always results in a smaller value when rhs is an integer
 			// so we do not need to handle any saturation manually
 			// Cast is because of integer promotion rules
 			return { from_underlying, static_cast<Underlying>( lhs.m_value / rhs ) };
 		}
 
-		[[nodiscard]] constexpr normalized_float& operator+=( const normalized_float other ) noexcept
+		constexpr normalized_float& operator+=( const normalized_float other ) noexcept
 		{
 			*this = *this + other;
 			return *this;
 		}
 
-		[[nodiscard]] constexpr normalized_float& operator-=( const normalized_float other ) noexcept
+		constexpr normalized_float& operator-=( const normalized_float other ) noexcept
 		{
 			*this = *this - other;
 			return *this;
 		}
 
-		[[nodiscard]] constexpr normalized_float& operator*=( const normalized_float other ) noexcept
+		constexpr normalized_float& operator*=( const normalized_float other ) noexcept
 		{
 			*this = *this * other;
 			return *this;
 		}
 
-		[[nodiscard]] constexpr normalized_float& operator*=( const Underlying other ) noexcept
+		constexpr normalized_float& operator*=( const Underlying other ) noexcept
 		{
 			*this = *this * other;
 			return *this;
 		}
 
-		[[nodiscard]] constexpr normalized_float& operator/=( const normalized_float other ) noexcept
+		constexpr normalized_float& operator/=( const normalized_float other ) noexcept
 		{
 			*this = *this / other;
 			return *this;
 		}
 
-		[[nodiscard]] constexpr normalized_float& operator/=( const Underlying other ) noexcept
+		constexpr normalized_float& operator/=( const Underlying other ) noexcept
 		{
 			*this = *this / other;
 			return *this;
@@ -201,7 +199,10 @@ namespace mclo
 	}
 }
 
-template <std::floating_point Float, std::unsigned_integral Underlying, std::unsigned_integral Intermediary>
+template <
+	std::floating_point Float,
+	mclo::standard_unsigned_integral Underlying,
+	mclo::standard_unsigned_integral Intermediary>
 class std::numeric_limits<mclo::normalized_float<Float, Underlying, Intermediary>>
 {
 	using type = mclo::normalized_float<Float, Underlying, Intermediary>;
@@ -220,7 +221,7 @@ public:
 	static constexpr std::float_round_style round_style = std::round_toward_zero;
 	static constexpr bool is_iec559 = false;
 	static constexpr bool is_bounded = true;
-	static constexpr bool is_modulo = true;
+	static constexpr bool is_modulo = false;
 	static constexpr int digits = underlying_limits::digits;
 	static constexpr int digits10 = underlying_limits::digits10;
 	static constexpr int max_digits10 = underlying_limits::max_digits10;
@@ -278,5 +279,19 @@ public:
 	{
 		// Subnormals are not supported, so this equals the minimum positive value
 		return min();
+	}
+};
+
+template <
+	std::floating_point Float,
+	mclo::standard_unsigned_integral Underlying,
+	mclo::standard_unsigned_integral Intermediary>
+struct std::hash<mclo::normalized_float<Float, Underlying, Intermediary>>
+{
+	[[nodiscard]] std::size_t operator()(
+		const mclo::normalized_float<Float, Underlying, Intermediary> value
+	) const noexcept
+	{
+		return std::hash<Underlying>{}( value.underlying() );
 	}
 };

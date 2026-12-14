@@ -41,12 +41,12 @@ TEST_CASE( "triangular_index, symmetric", "[math][triangular_layout]" )
 
 TEST_CASE( "triangular_row_column, known values", "[math][triangular_layout]" )
 {
-	CHECK( mclo::triangular_row_column( 0 ) == std::pair{ std::size_t( 0 ), std::size_t( 0 ) } );
-	CHECK( mclo::triangular_row_column( 1 ) == std::pair{ std::size_t( 1 ), std::size_t( 0 ) } );
-	CHECK( mclo::triangular_row_column( 2 ) == std::pair{ std::size_t( 1 ), std::size_t( 1 ) } );
-	CHECK( mclo::triangular_row_column( 3 ) == std::pair{ std::size_t( 2 ), std::size_t( 0 ) } );
-	CHECK( mclo::triangular_row_column( 5 ) == std::pair{ std::size_t( 2 ), std::size_t( 2 ) } );
-	CHECK( mclo::triangular_row_column( 9 ) == std::pair{ std::size_t( 3 ), std::size_t( 3 ) } );
+	CONSTEVAL_CHECK( mclo::triangular_row_column( 0 ) == std::pair( std::size_t( 0 ), std::size_t( 0 ) ) );
+	CONSTEVAL_CHECK( mclo::triangular_row_column( 1 ) == std::pair( std::size_t( 1 ), std::size_t( 0 ) ) );
+	CONSTEVAL_CHECK( mclo::triangular_row_column( 2 ) == std::pair( std::size_t( 1 ), std::size_t( 1 ) ) );
+	CONSTEVAL_CHECK( mclo::triangular_row_column( 3 ) == std::pair( std::size_t( 2 ), std::size_t( 0 ) ) );
+	CONSTEVAL_CHECK( mclo::triangular_row_column( 5 ) == std::pair( std::size_t( 2 ), std::size_t( 2 ) ) );
+	CONSTEVAL_CHECK( mclo::triangular_row_column( 9 ) == std::pair( std::size_t( 3 ), std::size_t( 3 ) ) );
 }
 
 TEST_CASE( "triangular_row_column, roundtrip with triangular_index", "[math][triangular_layout]" )
@@ -60,5 +60,29 @@ TEST_CASE( "triangular_row_column, roundtrip with triangular_index", "[math][tri
 			CHECK( r == row );
 			CHECK( c == column );
 		}
+	}
+}
+
+TEST_CASE(
+	"triangular_row_column with large indices beyond double precision, roundtrips exactly", "[math][triangular_layout]"
+)
+{
+	if constexpr ( sizeof( std::size_t ) >= 8 )
+	{
+		constexpr std::size_t big_row = 1'000'000'000ull; // triangular_size ~ 5e17 (> 2^58, exceeds double's 53 bits)
+		constexpr std::size_t col_start = 0;
+		constexpr std::size_t col_mid = 123'456'789ull;
+		constexpr std::size_t col_end = big_row;
+
+		CONSTEVAL_CHECK(
+			mclo::triangular_row_column( mclo::triangular_index( big_row, col_start ) )
+			== std::pair( big_row, col_start )
+		);
+		CONSTEVAL_CHECK(
+			mclo::triangular_row_column( mclo::triangular_index( big_row, col_mid ) ) == std::pair( big_row, col_mid )
+		);
+		CONSTEVAL_CHECK(
+			mclo::triangular_row_column( mclo::triangular_index( big_row, col_end ) ) == std::pair( big_row, col_end )
+		);
 	}
 }

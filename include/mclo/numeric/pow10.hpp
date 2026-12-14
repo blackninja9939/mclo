@@ -3,6 +3,7 @@
 #include "mclo/debug/assert.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace mclo
 {
@@ -10,16 +11,17 @@ namespace mclo
 	{
 		// More than this overflows std::size_t max
 		inline constexpr std::size_t pow10s[] = {
-			1ull,
-			10ull,
-			100ull,
-			1000ull,
-			10000ull,
-			100000ull,
-			1000000ull,
-			10000000ull,
-			100000000ull,
-			1000000000ull,
+			1u,
+			10u,
+			100u,
+			1000u,
+			10000u,
+			100000u,
+			1000000u,
+			10000000u,
+			100000000u,
+			1000000000u,
+#if SIZE_MAX > UINT32_MAX
 			10000000000ull,
 			100000000000ull,
 			1000000000000ull,
@@ -30,6 +32,7 @@ namespace mclo
 			100000000000000000ull,
 			1000000000000000000ull,
 			10000000000000000000ull,
+#endif
 		};
 
 		// To avoid including it via iterator and other large headers
@@ -44,7 +47,7 @@ namespace mclo
 	/// @param exponent The exponent to raise ten to.
 	/// @return The value @c 10^exponent.
 	/// @pre @p exponent must be small enough that @c 10^exponent fits in a @c std::size_t.
-	[[nodiscard]] constexpr std::size_t pow10( const unsigned char exponent ) noexcept
+	[[nodiscard]] constexpr std::size_t pow10( const std::uint8_t exponent ) noexcept
 	{
 		MCLO_DEBUG_ASSERT( exponent < detail::size( detail::pow10s ), "Result would overflow std::size_t" );
 		return detail::pow10s[ exponent ];

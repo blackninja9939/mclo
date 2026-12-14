@@ -3,7 +3,12 @@
 #include "mclo/numeric/bit.hpp"
 #include "mclo/numeric/standard_integer_type.hpp"
 
+#include <climits>
+#include <compare>
+#include <cstdint>
 #include <functional>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -12,9 +17,11 @@ namespace mclo
 	/// spatial locality, making it useful for spatial data structures and cache-friendly traversal of 2D grids.
 	/// @tparam T The unsigned integer type used to store the interleaved index. Its bit width determines the
 	/// available range of each coordinate.
-	template <std::unsigned_integral T>
+	template <standard_unsigned_integral T>
 	class morton_index
 	{
+		static_assert( sizeof( T ) >= 2, "morton_index requires an unsigned integer type of at least 16 bits" );
+
 	public:
 		/// @brief The unsigned integer type storing the interleaved index.
 		using value_type = T;
@@ -54,7 +61,7 @@ namespace mclo
 		[[nodiscard]] constexpr auto operator<=>( const morton_index& rhs ) const noexcept = default;
 
 		/// @brief The interleaved index value.
-		value_type value;
+		value_type value = 0;
 
 	private:
 		static constexpr value_type x_mask = static_cast<value_type>( 0xAAAAAAAAAAAAAAAAull );
@@ -62,9 +69,9 @@ namespace mclo
 
 		[[nodiscard]] static constexpr value_type encode( const coord_type x, const coord_type y ) noexcept
 		{
-			const value_type masked_x = mclo::bit_expand( x, static_cast<coord_type>( x_mask ) );
-			const value_type masked_y = mclo::bit_expand( y, static_cast<coord_type>( y_mask ) );
-			return masked_x | masked_y;
+			const value_type masked_x = mclo::bit_expand( static_cast<value_type>( x ), x_mask );
+			const value_type masked_y = mclo::bit_expand( static_cast<value_type>( y ), y_mask );
+			return static_cast<value_type>( masked_x | masked_y );
 		}
 	};
 
@@ -78,7 +85,7 @@ namespace mclo
 	using morton_index16 = morton_index<std::uint16_t>;
 }
 
-template <std::unsigned_integral T>
+template <mclo::standard_unsigned_integral T>
 struct std::hash<mclo::morton_index<T>>
 {
 	[[nodiscard]] std::size_t operator()( const mclo::morton_index<T> value ) const noexcept

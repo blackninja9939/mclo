@@ -159,3 +159,14 @@ TEST_CASE( "is_aligned", "[math]" )
 	CONSTEVAL_CHECK( mclo::is_aligned( 8u, 8u ) );
 	CONSTEVAL_CHECK( !mclo::is_aligned( 9u, 8u ) );
 }
+
+TEST_CASE( "narrow uint8_t and uint16_t types, log2 pow2 and align helpers, compile and evaluate cleanly", "[math]" )
+{
+	CONSTEVAL_CHECK( mclo::log2_ceil( std::uint8_t( 1 ) ) == std::uint8_t( 0 ) );
+	CONSTEVAL_CHECK( mclo::log2_ceil( std::uint8_t( 5 ) ) == std::uint8_t( 3 ) );
+	CONSTEVAL_CHECK( mclo::log2_ceil( std::uint16_t( 9 ) ) == std::uint16_t( 4 ) );
+	CONSTEVAL_CHECK( mclo::pow2( std::uint8_t( 3 ) ) == std::uint8_t( 8 ) );
+	CONSTEVAL_CHECK( mclo::divide_pow2( std::uint8_t( 20 ), std::uint8_t( 2 ) ) == std::uint8_t( 5 ) );
+	CONSTEVAL_CHECK( mclo::align_up( std::uint8_t( 5 ), std::uint8_t( 4 ) ) == std::uint8_t( 8 ) );
+	CONSTEVAL_CHECK( mclo::align_down( std::uint8_t( 7 ), std::uint8_t( 4 ) ) == std::uint8_t( 4 ) );
+}

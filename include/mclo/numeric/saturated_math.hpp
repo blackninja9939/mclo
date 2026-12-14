@@ -2,6 +2,9 @@
 
 #include "mclo/numeric/detail/overflowing_intrinsics.hpp"
 
+#include <limits>
+#include <type_traits>
+
 namespace mclo
 {
 	/// @brief Adds two integers, clamping the result on overflow instead of wrapping.
@@ -104,21 +107,8 @@ namespace mclo
 		{
 			return result;
 		}
-		if constexpr ( standard_unsigned_integral<T> )
-		{
-			return x / y;
-		}
-		else
-		{
-			if ( x == std::numeric_limits<T>::min() && y == T( -1 ) )
-			{
-				return std::numeric_limits<T>::max();
-			}
-			else
-			{
-				return x / y;
-			}
-		}
+		// Only signed min / -1 overflows division, clamping to max.
+		return std::numeric_limits<T>::max();
 	}
 
 	/// @brief Casts an integer to a different integer type, clamping to the target range instead of wrapping.
@@ -168,16 +158,22 @@ namespace mclo
 			{
 				return 0;
 			}
-			else if ( std::make_unsigned_t<U>( x ) > max_result )
+			if constexpr ( digits_in > digits_result )
 			{
-				return max_result;
+				if ( static_cast<std::make_unsigned_t<U>>( x ) > max_result )
+				{
+					return max_result;
+				}
 			}
 		}
 		else
 		{
-			if ( x > std::make_unsigned_t<T>( max_result ) )
+			if constexpr ( digits_in > digits_result )
 			{
-				return max_result;
+				if ( x > static_cast<std::make_unsigned_t<T>>( max_result ) )
+				{
+					return max_result;
+				}
 			}
 		}
 		return static_cast<T>( x );

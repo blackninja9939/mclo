@@ -96,3 +96,46 @@ TEMPLATE_LIST_TEST_CASE( "Precision with Larger Integral Types", "[math][normali
 
 	CHECK_THAT( static_cast<float>( precise_value ), NomralizedWithinRel<TestType>( 0.123456789f ) );
 }
+
+TEMPLATE_LIST_TEST_CASE(
+	"normalized_float, scalar multiplication exceeding 1.0, saturates to max", "[math][normalized_float]", test_types
+)
+{
+	using underlying_t = typename TestType::underlying_type;
+	const TestType value( 0.6f );
+
+	CHECK( ( value * underlying_t( 2 ) ) == std::numeric_limits<TestType>::max() );
+	CHECK( ( underlying_t( 3 ) * value ) == std::numeric_limits<TestType>::max() );
+	STATIC_CHECK_FALSE( std::numeric_limits<TestType>::is_modulo );
+}
+
+TEMPLATE_LIST_TEST_CASE(
+	"normalized_float constructed from NaN, clamps to zero", "[math][normalized_float]", test_types
+)
+{
+	const TestType value( std::numeric_limits<float>::quiet_NaN() );
+
+	CHECK( value.underlying() == 0 );
+}
+
+TEMPLATE_LIST_TEST_CASE(
+	"normalized_float, compound assignment operators, mutate without nodiscard warnings",
+	"[math][normalized_float]",
+	test_types
+)
+{
+	using underlying_t = typename TestType::underlying_type;
+	TestType value( 0.25f );
+
+	value += TestType( 0.25f );
+	CHECK_THAT( static_cast<float>( value ), NomralizedWithinRel<TestType>( 0.5f ) );
+
+	value *= underlying_t( 4 );
+	CHECK( value == std::numeric_limits<TestType>::max() );
+
+	value /= underlying_t( 2 );
+	CHECK_THAT( static_cast<float>( value ), NomralizedWithinRel<TestType>( 0.5f ) );
+
+	value -= TestType( 0.5f );
+	CHECK( value.underlying() == 0 );
+}

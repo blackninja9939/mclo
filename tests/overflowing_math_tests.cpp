@@ -93,15 +93,27 @@ TEMPLATE_LIST_TEST_CASE(
 	CONSTEVAL_CHECK( mclo::overflowing_mul( T( 2 ), T( 3 ) ) == no_overflow( T( 6 ) ) );
 	CONSTEVAL_CHECK( mclo::overflowing_mul( T( 5 ), T( 4 ) ) == no_overflow( T( 20 ) ) );
 
-	// Overflow at maximum
-	CONSTEVAL_CHECK( mclo::overflowing_mul( max, T( 2 ) ).second );
-	CONSTEVAL_CHECK( mclo::overflowing_mul( max, max ).second );
+	// Overflow at maximum — verify both overflow flag and wrapped product match between constexpr and runtime
+	using MulUnsignedT = std::conditional_t<( sizeof( UnsignedT ) < sizeof( unsigned int ) ), unsigned int, UnsignedT>;
+	CONSTEVAL_CHECK(
+		mclo::overflowing_mul( max, T( 2 ) )
+		== overflow( static_cast<T>( static_cast<MulUnsignedT>( static_cast<UnsignedT>( max ) ) * MulUnsignedT( 2 ) ) )
+	);
+	CONSTEVAL_CHECK(
+		mclo::overflowing_mul( max, max )
+		== overflow(
+			static_cast<T>(
+				static_cast<MulUnsignedT>( static_cast<UnsignedT>( max ) )
+				* static_cast<MulUnsignedT>( static_cast<UnsignedT>( max ) )
+			)
+		)
+	);
 
 	// Overflow at minimum (only relevant for signed types)
 	if constexpr ( std::is_signed_v<T> )
 	{
-		CONSTEVAL_CHECK( mclo::overflowing_mul( min, T( 2 ) ).second );
-		CONSTEVAL_CHECK( mclo::overflowing_mul( min, min ).second );
+		CONSTEVAL_CHECK( mclo::overflowing_mul( min, T( 2 ) ) == overflow( T( 0 ) ) );
+		CONSTEVAL_CHECK( mclo::overflowing_mul( min, min ) == overflow( T( 0 ) ) );
 	}
 }
 
@@ -110,7 +122,6 @@ TEMPLATE_LIST_TEST_CASE(
 )
 {
 	using T = TestType;
-	using UnsignedT = std::make_unsigned_t<T>;
 	constexpr T max = std::numeric_limits<T>::max();
 	constexpr T min = std::numeric_limits<T>::min();
 
@@ -122,10 +133,10 @@ TEMPLATE_LIST_TEST_CASE(
 	CONSTEVAL_CHECK( mclo::overflowing_div( max, T( 1 ) ) == no_overflow( max ) );
 	CONSTEVAL_CHECK( mclo::overflowing_div( min, T( 1 ) ) == no_overflow( min ) );
 
-	// Division by -1 (only relevant for signed types)
+	// Division by -1 wraps INT_MIN to INT_MIN (only relevant for signed types)
 	if constexpr ( std::is_signed_v<T> )
 	{
-		CONSTEVAL_CHECK( mclo::overflowing_div( min, T( -1 ) ) == overflow( 0 ) );
+		CONSTEVAL_CHECK( mclo::overflowing_div( min, T( -1 ) ) == overflow( min ) );
 	}
 }
 

@@ -27,8 +27,8 @@ namespace mclo
 
 		/// @brief Maximum characters a fixed_point of this configuration can produce: a sign, the integer digits, a
 		/// decimal point and the larger of its own fractional digits or the formatter digit cap
-		template <std::integral Rep, int Fraction>
-		inline constexpr std::size_t fixed_point_max_chars = 1
+		template <standard_integral Rep, int Fraction>
+		constexpr std::size_t fixed_point_max_chars = 1
 			+ ( std::numeric_limits<std::make_unsigned_t<Rep>>::digits10 + 1 ) + 1
 			+ static_cast<std::size_t>( Fraction > fixed_point_max_print_digits ? Fraction
 																				: fixed_point_max_print_digits );
@@ -37,7 +37,7 @@ namespace mclo
 		///
 		/// @details Negating through the unsigned type is well defined even for the most negative value, which has no
 		/// positive counterpart in the signed type.
-		template <std::integral Rep>
+		template <standard_integral Rep>
 		[[nodiscard]] constexpr std::make_unsigned_t<Rep> fixed_point_magnitude( const Rep value ) noexcept
 		{
 			using unsigned_rep = std::make_unsigned_t<Rep>;
@@ -69,7 +69,7 @@ namespace mclo
 		/// @details The fractional part of any fixed_point terminates within Fraction decimal digits (a binary scale of
 		/// 2^F equals 5^F / 10^F and a decimal scale is already a power of ten), so long division by the scaling factor
 		/// reproduces those digits exactly for either base while only ever holding remainder * 10 in the wider type.
-		template <std::integral Rep, int Fraction, fixed_point_base Base>
+		template <standard_integral Rep, int Fraction, fixed_point_base Base>
 		void fixed_point_fill_fraction(
 			std::array<char, Fraction>& digits, const fixed_point<Rep, Fraction, Base> value
 		) noexcept
@@ -92,7 +92,7 @@ namespace mclo
 		/// emits exactly that many fractional digits, rounding halves away from zero and padding with zeros when more
 		/// digits are requested than the value holds. The integer part is written with std::to_chars and the fractional
 		/// digits come from fixed_point_fill_fraction.
-		template <std::integral Rep, int Fraction, fixed_point_base Base>
+		template <standard_integral Rep, int Fraction, fixed_point_base Base>
 		[[nodiscard]] std::size_t fixed_point_to_chars(
 			std::array<char, fixed_point_max_chars<Rep, Fraction>>& buffer,
 			const fixed_point<Rep, Fraction, Base> value,
@@ -101,19 +101,23 @@ namespace mclo
 		{
 			char* const last = buffer.data() + buffer.size();
 			char* out = buffer.data();
-			if constexpr ( std::is_signed_v<Rep> )
-			{
-				if ( value.underlying() < 0 )
-				{
-					*out++ = '-';
-				}
-			}
-
 			auto whole = fixed_point_magnitude( value.integer_part() );
 
 			if constexpr ( Fraction == 0 )
 			{
+				if constexpr ( std::is_signed_v<Rep> )
+				{
+					if ( value.underlying() < 0 )
+					{
+						*out++ = '-';
+					}
+				}
 				out = std::to_chars( out, last, whole ).ptr;
+				if ( precision > 0 )
+				{
+					*out++ = '.';
+					out = std::fill_n( out, precision, '0' );
+				}
 				return static_cast<std::size_t>( out - buffer.data() );
 			}
 			else
@@ -139,6 +143,16 @@ namespace mclo
 					}
 				}
 
+				if constexpr ( std::is_signed_v<Rep> )
+				{
+					const bool rounds_to_zero = whole == 0
+						&& std::all_of( digits.data(), digits.data() + emit, []( const char c ) { return c == '0'; } );
+					if ( value.underlying() < 0 && !rounds_to_zero )
+					{
+						*out++ = '-';
+					}
+				}
+
 				out = std::to_chars( out, last, whole ).ptr;
 
 				const int pad = precision > Fraction ? precision - Fraction : 0;
@@ -152,20 +166,21 @@ namespace mclo
 			}
 		}
 
-		/// @brief Parse a decimal string into a fixed_point value, returning false on malformed input
+		/// @brief Parse a decimal string into a fixed_point value, returning false on malformed or out-of-range input
 		///
 		/// @details The integer part and the fractional digits are each parsed with std::from_chars; the fractional
 		/// digits are then scaled into the representation, rounding the result half away from zero. Digits beyond the
 		/// representation's resolution cannot change the stored value and are ignored.
-		template <std::integral Rep, int Fraction, fixed_point_base Base>
+		template <standard_integral Rep, int Fraction, fixed_point_base Base>
 		[[nodiscard]] bool fixed_point_from_chars(
 			const std::string_view text, fixed_point<Rep, Fraction, Base>& out
 		) noexcept
 		{
-			using wide = fixed_point_wider_t<Rep>;
 			using unsigned_rep = std::make_unsigned_t<Rep>;
-			constexpr wide scale = static_cast<wide>( fixed_point<Rep, Fraction, Base>::scale );
-			constexpr int max_fraction_digits = std::numeric_limits<unsigned_rep>::digits10;
+			constexpr uint128_t scale = static_cast<uint128_t>( fixed_point<Rep, Fraction, Base>::scale );
+			// Up to 19 decimal digits (10^19 - 1 < UINT64_MAX) fit in std::uint64_t, and
+			// (10^19 - 1) * scale < 2^128 for all <= 64-bit Rep.
+			constexpr int max_fraction_digits = 19;
 
 			const char* cursor = text.data();
 			const char* const last = cursor + text.size();
@@ -178,15 +193,26 @@ namespace mclo
 			if ( *cursor == '+' || *cursor == '-' )
 			{
 				negative = *cursor == '-';
+				if constexpr ( !std::is_signed_v<Rep> )
+				{
+					if ( negative )
+					{
+						return false;
+					}
+				}
 				++cursor;
 			}
 
 			std::uint64_t integer_value = 0;
 			const std::from_chars_result parsed = std::from_chars( cursor, last, integer_value );
+			if ( parsed.ec == std::errc::result_out_of_range )
+			{
+				return false;
+			}
 			bool any_digit = parsed.ec == std::errc{};
 			cursor = parsed.ptr;
 
-			wide fraction = 0;
+			uint128_t fraction = 0;
 			if ( cursor != last && *cursor == '.' )
 			{
 				++cursor;
@@ -203,8 +229,8 @@ namespace mclo
 					std::uint64_t fraction_value = 0;
 					std::from_chars( fraction_begin, fraction_begin + kept, fraction_value );
 
-					const wide divisor = fixed_point_int_pow<wide>( decimal_radix, kept );
-					fraction = ( static_cast<wide>( fraction_value ) * scale + divisor / 2 ) / divisor;
+					const uint128_t divisor = fixed_point_int_pow<uint128_t>( decimal_radix, kept );
+					fraction = ( static_cast<uint128_t>( fraction_value ) * scale + divisor / 2 ) / divisor;
 				}
 			}
 
@@ -213,7 +239,15 @@ namespace mclo
 				return false;
 			}
 
-			const wide combined = static_cast<wide>( integer_value ) * scale + fraction;
+			const uint128_t combined = static_cast<uint128_t>( integer_value ) * scale + fraction;
+			const uint128_t max_magnitude = negative
+				? static_cast<uint128_t>( fixed_point_magnitude( std::numeric_limits<Rep>::min() ) )
+				: static_cast<uint128_t>( std::numeric_limits<Rep>::max() );
+			if ( combined > max_magnitude )
+			{
+				return false;
+			}
+
 			const unsigned_rep magnitude = static_cast<unsigned_rep>( combined );
 			const unsigned_rep stored =
 				negative ? static_cast<unsigned_rep>( unsigned_rep{ 0 } - magnitude ) : magnitude;
@@ -223,7 +257,7 @@ namespace mclo
 	}
 
 	/// @brief Write a fixed_point value to a stream as its exact decimal value, honouring field width and fill
-	template <typename CharT, typename Traits, std::integral Rep, int Fraction, fixed_point_base Base>
+	template <typename CharT, typename Traits, standard_integral Rep, int Fraction, fixed_point_base Base>
 	std::basic_ostream<CharT, Traits>& operator<<(
 		std::basic_ostream<CharT, Traits>& os, const fixed_point<Rep, Fraction, Base> value
 	)
@@ -246,7 +280,7 @@ namespace mclo
 	}
 
 	/// @brief Read a fixed_point value from a stream, parsing the decimal text exactly into the representation
-	template <typename CharT, typename Traits, std::integral Rep, int Fraction, fixed_point_base Base>
+	template <typename CharT, typename Traits, standard_integral Rep, int Fraction, fixed_point_base Base>
 	std::basic_istream<CharT, Traits>& operator>>(
 		std::basic_istream<CharT, Traits>& is, fixed_point<Rep, Fraction, Base>& value
 	)
@@ -256,13 +290,22 @@ namespace mclo
 		{
 			std::string narrow;
 			narrow.reserve( token.size() );
+			bool valid_ascii = true;
 			for ( const CharT character : token )
 			{
+				if constexpr ( !std::is_same_v<CharT, char> )
+				{
+					if ( character < CharT( 0 ) || character > CharT( 127 ) )
+					{
+						valid_ascii = false;
+						break;
+					}
+				}
 				narrow.push_back( static_cast<char>( character ) );
 			}
 
 			fixed_point<Rep, Fraction, Base> parsed;
-			if ( detail::fixed_point_from_chars<Rep, Fraction, Base>( narrow, parsed ) )
+			if ( valid_ascii && detail::fixed_point_from_chars<Rep, Fraction, Base>( narrow, parsed ) )
 			{
 				value = parsed;
 			}
@@ -279,7 +322,7 @@ namespace mclo
 ///
 /// @details With no specification the exact value is emitted with trailing zeros trimmed. An optional precision emits
 /// that many fractional digits, rounding halves away from zero.
-template <std::integral Rep, int Fraction, mclo::fixed_point_base Base, typename CharT>
+template <mclo::standard_integral Rep, int Fraction, mclo::fixed_point_base Base, typename CharT>
 struct std::formatter<mclo::fixed_point<Rep, Fraction, Base>, CharT>
 {
 	int precision = -1;
@@ -297,7 +340,10 @@ struct std::formatter<mclo::fixed_point<Rep, Fraction, Base>, CharT>
 			bool any = false;
 			while ( it != end && *it >= CharT( '0' ) && *it <= CharT( '9' ) )
 			{
-				value = value * 10 + static_cast<int>( *it - CharT( '0' ) );
+				if ( value <= mclo::detail::fixed_point_max_print_digits )
+				{
+					value = value * 10 + static_cast<int>( *it - CharT( '0' ) );
+				}
 				any = true;
 				++it;
 			}

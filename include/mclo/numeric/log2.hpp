@@ -28,6 +28,6 @@ namespace mclo
 	[[nodiscard]] constexpr T log2_ceil( const T value ) noexcept
 	{
 		MCLO_DEBUG_ASSERT( value != T( 0 ), "log2(0) is undefined" );
-		return static_cast<T>( std::bit_width( value - 1 ) );
+		return static_cast<T>( std::bit_width( static_cast<T>( value - T{ 1 } ) ) );
 	}
 }

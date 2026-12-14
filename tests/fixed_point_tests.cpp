@@ -187,7 +187,8 @@ TEST_CASE( "fixed_point numeric_limits", "[math][fixed_point]" )
 	STATIC_CHECK( binary_limits::digits == std::numeric_limits<std::int32_t>::digits );
 	STATIC_CHECK( binary_limits::epsilon().underlying() == 1 );
 	STATIC_CHECK( binary_limits::max().underlying() == std::numeric_limits<std::int32_t>::max() );
-	STATIC_CHECK( binary_limits::min().underlying() == std::numeric_limits<std::int32_t>::min() );
+	STATIC_CHECK( binary_limits::min().underlying() == 1 );
+	STATIC_CHECK( binary_limits::lowest().underlying() == std::numeric_limits<std::int32_t>::lowest() );
 
 	STATIC_CHECK( std::numeric_limits<decimal>::radix == 10 );
 }
@@ -381,4 +382,92 @@ TEST_CASE( "fixed_point format with precision rounds half away from zero", "[mat
 	CHECK( std::format( "{:.0}", binary( 1.5 ) ) == "2" );
 	// 1.0050 exactly, rounded to two decimals rounds the half up
 	CHECK( std::format( "{:.2}", decimal( mclo::from_underlying, 10050 ) ) == "1.01" );
+}
+
+TEST_CASE( "unsigned fixed_point, stream parse negative input, sets failbit", "[math][fixed_point]" )
+{
+	std::istringstream is( "-1.5" );
+	ubinary value( 3 );
+
+	is >> value;
+
+	CHECK( is.fail() );
+	CHECK( value == ubinary( 3 ) );
+}
+
+TEST_CASE( "fixed_point, stream parse overflowing integer with fraction, sets failbit", "[math][fixed_point]" )
+{
+	std::istringstream is( "99999999999999999999999999.5" );
+	binary value( 3 );
+
+	is >> value;
+
+	CHECK( is.fail() );
+	CHECK( value == binary( 3 ) );
+}
+
+TEST_CASE(
+	"fixed_point with zero fractional digits, format with precision, pads trailing zeros", "[math][fixed_point]"
+)
+{
+	using whole_only = mclo::fixed_point<std::int32_t, 0>;
+
+	CHECK( std::format( "{:.2}", whole_only( 5 ) ) == "5.00" );
+	CHECK( std::format( "{:.0}", whole_only( 5 ) ) == "5" );
+}
+
+TEST_CASE( "fixed_point near max, round, wraps cleanly without signed overflow UB", "[math][fixed_point]" )
+{
+	constexpr mclo::fixed_b16 near_max( mclo::from_underlying, std::numeric_limits<std::int16_t>::max() );
+
+	CONSTEVAL_CHECK( round( near_max ).underlying() == std::numeric_limits<std::int16_t>::min() );
+}
+
+TEST_CASE(
+	"binary fixed_point, converting negative value to coarser scale, truncates toward zero", "[math][fixed_point]"
+)
+{
+	using coarse = mclo::fixed_point<std::int32_t, 8>;
+
+	CONSTEVAL_CHECK( coarse( binary( -1.5 ) ) == coarse( -1.5 ) );
+	CONSTEVAL_CHECK( coarse( binary( mclo::from_underlying, -1 ) ).underlying() == 0 );
+}
+
+TEST_CASE(
+	"narrow int8_t fixed_point, stream parse multi-digit fractional value, rounds accurately without premature "
+	"truncation",
+	"[math][fixed_point]"
+)
+{
+	using q1_6 = mclo::fixed_point<std::int8_t, 6>;
+	// 0.008 > 0.5 / 64 (0.0078125), so it must round to 1/64 rather than truncating after 2 digits to 0.00
+	std::istringstream is( "0.008" );
+	q1_6 value;
+
+	is >> value;
+
+	CHECK_FALSE( is.fail() );
+	CHECK( value.underlying() == 1 );
+}
+
+TEST_CASE( "fixed_b16, stream parse boundary values, accepts -128 and rejects +128", "[math][fixed_point]" )
+{
+	std::istringstream min_stream( "-128" );
+	mclo::fixed_b16 min_val;
+	min_stream >> min_val;
+	CHECK_FALSE( min_stream.fail() );
+	CHECK( min_val.underlying() == std::numeric_limits<std::int16_t>::min() );
+
+	std::istringstream overflow_stream( "128" );
+	mclo::fixed_b16 overflow_val( 5 );
+	overflow_stream >> overflow_val;
+	CHECK( overflow_stream.fail() );
+	CHECK( overflow_val == mclo::fixed_b16( 5 ) );
+}
+
+TEST_CASE( "small negative fixed_point, format rounding to zero, omits negative sign", "[math][fixed_point]" )
+{
+	CHECK( std::format( "{:.0}", mclo::fixed_d32( -0.1 ) ) == "0" );
+	CHECK( std::format( "{:.1}", mclo::fixed_d32( -0.01 ) ) == "0.0" );
+	CHECK( std::format( "{:.1}", mclo::fixed_d32( -0.06 ) ) == "-0.1" );
 }

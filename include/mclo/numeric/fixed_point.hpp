@@ -6,7 +6,9 @@
 #include "mclo/utility/from_underlying.hpp"
 
 #include <climits>
+#include <compare>
 #include <concepts>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <type_traits>
@@ -44,9 +46,32 @@ namespace mclo
 			return result;
 		}
 
+		/// @brief Returns true if base^exp fits within Rep without overflowing during computation
+		template <standard_integral Rep>
+		[[nodiscard]] consteval bool fixed_point_scale_fits( const int base, const int exp ) noexcept
+		{
+			if ( exp < 0 )
+			{
+				return false;
+			}
+			using unsigned_rep = std::make_unsigned_t<Rep>;
+			constexpr unsigned_rep max_value = static_cast<unsigned_rep>( std::numeric_limits<Rep>::max() );
+			const unsigned_rep ubase = static_cast<unsigned_rep>( base );
+			unsigned_rep result = 1;
+			for ( int i = 0; i < exp; ++i )
+			{
+				if ( result > max_value / ubase )
+				{
+					return false;
+				}
+				result *= ubase;
+			}
+			return true;
+		}
+
 		/// @brief Selects an integer type at least twice as wide as Rep, preserving signedness, used to hold the
 		/// intermediary result of a multiplication or division without losing magnitude
-		template <std::integral Rep>
+		template <standard_integral Rep>
 		struct fixed_point_wider
 		{
 			static constexpr std::size_t bits = sizeof( Rep ) * CHAR_BIT * 2;
@@ -55,7 +80,7 @@ namespace mclo
 			using type = std::conditional_t<std::is_signed_v<Rep>, signed_type, unsigned_type>;
 		};
 
-		template <std::integral Rep>
+		template <standard_integral Rep>
 		using fixed_point_wider_t = typename fixed_point_wider<Rep>::type;
 	}
 
@@ -71,7 +96,7 @@ namespace mclo
 	/// @tparam Rep Standard integer type used to store the scaled representation, may be signed or unsigned
 	/// @tparam Fraction Number of fractional bits (binary) or fractional digits (decimal) reserved within Rep
 	/// @tparam Base Radix of the fractional scale, see @ref fixed_point_base
-	template <std::integral Rep, int Fraction, fixed_point_base Base = fixed_point_base::binary>
+	template <standard_integral Rep, int Fraction, fixed_point_base Base = fixed_point_base::binary>
 	class fixed_point
 	{
 		static_assert( Fraction >= 0, "Fraction must be non-negative" );
@@ -82,8 +107,7 @@ namespace mclo
 		using unsigned_type = std::make_unsigned_t<Rep>;
 
 		static_assert(
-			detail::fixed_point_int_pow<intermediary_type>( radix, Fraction )
-				<= static_cast<intermediary_type>( std::numeric_limits<Rep>::max() ),
+			detail::fixed_point_scale_fits<Rep>( radix, Fraction ),
 			"The scale base^Fraction overflows the representation type Rep"
 		);
 
@@ -105,9 +129,13 @@ namespace mclo
 		}
 
 		/// @brief Construct from a whole integer value, scaling it into the representation
-		template <std::integral Int>
+		template <standard_integral Int>
 		constexpr explicit fixed_point( const Int value ) noexcept
-			: m_value( static_cast<Rep>( static_cast<Rep>( value ) * scale ) )
+			: m_value(
+				  static_cast<Rep>(
+					  static_cast<unsigned_type>( static_cast<Rep>( value ) ) * static_cast<unsigned_type>( scale )
+				  )
+			  )
 		{
 		}
 
@@ -121,16 +149,55 @@ namespace mclo
 
 		/// @brief Convert from another fixed_point configuration, rescaling the stored value into this type
 		///
-		/// @details Rescales using integer arithmetic in a 128 bit intermediary so no precision is lost beyond the
-		/// unavoidable truncation toward zero when this type has fewer fractional positions. Explicit because the
-		/// conversion is generally lossy; prefer it over routing through a floating point value so binary conversions
-		/// stay exact and deterministic.
-		template <std::integral Rep2, int Fraction2, fixed_point_base Base2>
+		/// @details Rescales using exact integer arithmetic (a bit shift when both bases are binary, or a 128-bit
+		/// intermediary otherwise) so no precision is lost beyond the unavoidable truncation toward zero when this
+		/// type has fewer fractional positions. Explicit because the conversion is generally lossy; prefer it over
+		/// routing through a floating point value so binary conversions stay exact and deterministic.
+		template <standard_integral Rep2, int Fraction2, fixed_point_base Base2>
 		constexpr explicit fixed_point( const fixed_point<Rep2, Fraction2, Base2> other ) noexcept
 		{
-			using wide = std::conditional_t<std::is_signed_v<Rep> || std::is_signed_v<Rep2>, int128_t, uint128_t>;
-			const wide scaled = static_cast<wide>( other.underlying() ) * static_cast<wide>( scale );
-			m_value = static_cast<Rep>( scaled / static_cast<wide>( decltype( other )::scale ) );
+			if constexpr ( Base == fixed_point_base::binary && Base2 == fixed_point_base::binary )
+			{
+				if constexpr ( Fraction == Fraction2 )
+				{
+					m_value = static_cast<Rep>( other.underlying() );
+				}
+				else if constexpr ( Fraction > Fraction2 )
+				{
+					constexpr int shift = Fraction - Fraction2;
+					if constexpr ( shift >= std::numeric_limits<unsigned_type>::digits )
+					{
+						m_value = 0;
+					}
+					else
+					{
+						m_value = static_cast<Rep>( static_cast<unsigned_type>( other.underlying() ) << shift );
+					}
+				}
+				else
+				{
+					constexpr int shift = Fraction2 - Fraction;
+					if constexpr ( shift >= std::numeric_limits<std::make_unsigned_t<Rep2>>::digits )
+					{
+						m_value = 0;
+					}
+					else if constexpr ( std::is_signed_v<Rep2> )
+					{
+						// Divide by compile-time power of 2 so negative values truncate toward zero (not floor).
+						m_value = static_cast<Rep>( other.underlying() / ( Rep2{ 1 } << shift ) );
+					}
+					else
+					{
+						m_value = static_cast<Rep>( other.underlying() >> shift );
+					}
+				}
+			}
+			else
+			{
+				using wide = std::conditional_t<std::is_signed_v<Rep> || std::is_signed_v<Rep2>, int128_t, uint128_t>;
+				const wide scaled = static_cast<wide>( other.underlying() ) * static_cast<wide>( scale );
+				m_value = static_cast<Rep>( scaled / static_cast<wide>( decltype( other )::scale ) );
+			}
 		}
 
 		/// @brief Convert back to a real floating point value
@@ -221,6 +288,13 @@ namespace mclo
 		[[nodiscard]] constexpr friend fixed_point operator/( const fixed_point lhs, const Rep rhs ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( rhs != 0, "Division by zero" );
+			if constexpr ( std::is_signed_v<Rep> )
+			{
+				if ( lhs.m_value == std::numeric_limits<Rep>::min() && rhs == Rep{ -1 } )
+				{
+					return { from_underlying, std::numeric_limits<Rep>::min() };
+				}
+			}
 			return { from_underlying, static_cast<Rep>( lhs.m_value / rhs ) };
 		}
 
@@ -300,7 +374,7 @@ namespace mclo
 		/// @brief Largest whole value not greater than value, rounding toward negative infinity
 		[[nodiscard]] constexpr friend fixed_point floor( const fixed_point value ) noexcept
 		{
-			Rep whole = static_cast<Rep>( value.m_value / scale );
+			unsigned_type whole = static_cast<unsigned_type>( value.m_value / scale );
 			if constexpr ( std::is_signed_v<Rep> )
 			{
 				if ( value.m_value % scale != 0 && value.m_value < 0 )
@@ -308,40 +382,37 @@ namespace mclo
 					--whole;
 				}
 			}
-			return { from_underlying, static_cast<Rep>( whole * scale ) };
+			return { from_underlying, static_cast<Rep>( whole * static_cast<unsigned_type>( scale ) ) };
 		}
 
 		/// @brief Smallest whole value not less than value, rounding toward positive infinity
 		[[nodiscard]] constexpr friend fixed_point ceil( const fixed_point value ) noexcept
 		{
-			Rep whole = static_cast<Rep>( value.m_value / scale );
+			unsigned_type whole = static_cast<unsigned_type>( value.m_value / scale );
 			if ( value.m_value % scale != 0 && value.m_value > 0 )
 			{
 				++whole;
 			}
-			return { from_underlying, static_cast<Rep>( whole * scale ) };
+			return { from_underlying, static_cast<Rep>( whole * static_cast<unsigned_type>( scale ) ) };
 		}
 
 		/// @brief Whole value with the fractional part discarded, rounding toward zero
 		[[nodiscard]] constexpr friend fixed_point trunc( const fixed_point value ) noexcept
 		{
-			return { from_underlying, static_cast<Rep>( ( value.m_value / scale ) * scale ) };
+			const unsigned_type whole = static_cast<unsigned_type>( value.m_value / scale );
+			return { from_underlying, static_cast<Rep>( whole * static_cast<unsigned_type>( scale ) ) };
 		}
 
 		/// @brief Nearest whole value, rounding halves away from zero
 		[[nodiscard]] constexpr friend fixed_point round( const fixed_point value ) noexcept
 		{
-			constexpr Rep half = static_cast<Rep>( scale / 2 );
-			Rep biased;
-			if constexpr ( std::is_signed_v<Rep> )
-			{
-				biased = static_cast<Rep>( value.m_value >= 0 ? value.m_value + half : value.m_value - half );
-			}
-			else
-			{
-				biased = static_cast<Rep>( value.m_value + half );
-			}
-			return { from_underlying, static_cast<Rep>( ( biased / scale ) * scale ) };
+			constexpr intermediary_type wide_scale = static_cast<intermediary_type>( scale );
+			constexpr intermediary_type half = wide_scale / 2;
+			const intermediary_type wide_val = static_cast<intermediary_type>( value.m_value );
+			const intermediary_type biased =
+				( std::is_signed_v<Rep> && wide_val < 0 ) ? ( wide_val - half ) : ( wide_val + half );
+			const unsigned_type whole = static_cast<unsigned_type>( biased / wide_scale );
+			return { from_underlying, static_cast<Rep>( whole * static_cast<unsigned_type>( scale ) ) };
 		}
 
 		/// @brief Fractional part, equal to value - trunc( value ), keeping the sign of value
@@ -446,7 +517,7 @@ namespace mclo
 	}
 }
 
-template <std::integral Rep, int Fraction, mclo::fixed_point_base Base>
+template <mclo::standard_integral Rep, int Fraction, mclo::fixed_point_base Base>
 class std::numeric_limits<mclo::fixed_point<Rep, Fraction, Base>>
 {
 	using type = mclo::fixed_point<Rep, Fraction, Base>;
@@ -479,7 +550,8 @@ public:
 
 	static constexpr type min() noexcept
 	{
-		return type( mclo::from_underlying, underlying_limits::min() );
+		// Smallest positive value, matching floating-point std::numeric_limits::min()
+		return type( mclo::from_underlying, Rep( 1 ) );
 	}
 
 	static constexpr type lowest() noexcept
@@ -503,7 +575,7 @@ public:
 	}
 };
 
-template <std::integral Rep, int Fraction, mclo::fixed_point_base Base>
+template <mclo::standard_integral Rep, int Fraction, mclo::fixed_point_base Base>
 struct std::hash<mclo::fixed_point<Rep, Fraction, Base>>
 {
 	[[nodiscard]] std::size_t operator()( const mclo::fixed_point<Rep, Fraction, Base> value ) const noexcept

@@ -8,6 +8,7 @@
 #define MCLO_DETAIL_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
 #define MCLO_DETAIL_NO_VTABLE __declspec( novtable )
 #define MCLO_DETAIL_FORCE_INLINE __forceinline
+#define MCLO_DETAIL_TARGET_FEATURE( FEATURE )
 #else
 #define MCLO_DETAIL_EMPTY_BASES
 #define MCLO_DETAIL_RESTRICT __restrict__
@@ -15,8 +16,10 @@
 #define MCLO_DETAIL_NO_VTABLE
 #ifdef MCLO_COMPILER_GCC_COMPATIBLE
 #define MCLO_DETAIL_FORCE_INLINE inline [[gnu::always_inline]]
+#define MCLO_DETAIL_TARGET_FEATURE( FEATURE ) [[gnu::target( FEATURE )]]
 #else
 #define MCLO_DETAIL_FORCE_INLINE inline
+#define MCLO_DETAIL_TARGET_FEATURE( FEATURE )
 #endif
 #endif
 
@@ -34,3 +37,7 @@
 
 /// @brief Strongly requests that a function be inlined regardless of the compiler's heuristics.
 #define MCLO_FORCE_INLINE MCLO_DETAIL_FORCE_INLINE
+
+/// @brief Enables a CPU target feature (such as @c "bmi2") for a single function on GCC-compatible compilers.
+/// @param FEATURE String literal naming the target feature.
+#define MCLO_TARGET_FEATURE( FEATURE ) MCLO_DETAIL_TARGET_FEATURE( FEATURE )

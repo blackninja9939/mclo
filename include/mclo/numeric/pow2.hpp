@@ -4,6 +4,7 @@
 
 #include <bit>
 #include <concepts>
+#include <limits>
 
 namespace mclo
 {
@@ -15,7 +16,8 @@ namespace mclo
 	template <std::unsigned_integral T>
 	[[nodiscard]] constexpr T pow2( const T exponent ) noexcept
 	{
-		return T( 1 ) << exponent;
+		MCLO_DEBUG_ASSERT( exponent < static_cast<T>( std::numeric_limits<T>::digits ), "pow2 exponent out of range" );
+		return static_cast<T>( T{ 1 } << exponent );
 	}
 
 	/// @brief Tests whether a value is a power of two.
@@ -33,10 +35,14 @@ namespace mclo
 	/// @param value The value to divide.
 	/// @param exponent The power-of-two exponent to divide by.
 	/// @return @p value divided by @c 2^exponent.
+	/// @pre @p exponent must be less than the bit width of @p T.
 	template <std::unsigned_integral T>
 	[[nodiscard]] constexpr T divide_pow2( const T value, const T exponent ) noexcept
 	{
-		return value >> exponent;
+		MCLO_DEBUG_ASSERT(
+			exponent < static_cast<T>( std::numeric_limits<T>::digits ), "divide_pow2 exponent out of range"
+		);
+		return static_cast<T>( value >> exponent );
 	}
 
 	/// @brief Computes a value modulo a power-of-two divisor.
@@ -49,6 +55,6 @@ namespace mclo
 	[[nodiscard]] constexpr T modulo_pow2( const T value, const T mod ) noexcept
 	{
 		MCLO_DEBUG_ASSERT( is_pow2( mod ), "Mod must be a power of 2" );
-		return value & ( mod - 1 );
+		return static_cast<T>( value & static_cast<T>( mod - T{ 1 } ) );
 	}
 }
