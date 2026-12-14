@@ -8,7 +8,6 @@ set(LIBRARY_TARGET_NAME ${PROJECT_NAME})
 add_library( ${LIBRARY_TARGET_NAME}
     "string/ascii_string_utils.cpp"
     "string/ascii_string_simd.hpp"
-    "string/ascii_string_simd.cpp"
     "string/compare_ignore_case.cpp"
     "string/wide_convert.cpp"
     "memory/memzero_secure.cpp"

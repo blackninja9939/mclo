@@ -1,6 +1,9 @@
 #pragma once
 
+#include <concepts>
+#include <iterator>
 #include <memory>
+#include <ranges>
 #include <type_traits>
 
 namespace mclo
@@ -8,7 +11,7 @@ namespace mclo
 	/// @brief True if @p c is a 7-bit ASCII character (0-127).
 	[[nodiscard]] constexpr bool is_ascii( const char c ) noexcept
 	{
-		return c >= 0 && c <= 127;
+		return static_cast<unsigned char>( c ) <= 127;
 	}
 	/// @brief True if @p c is a printable ASCII character (space through @c '~').
 	[[nodiscard]] constexpr bool is_print( const char c ) noexcept
@@ -57,7 +60,7 @@ namespace mclo
 	{
 		if ( is_lowercase_letter( c ) )
 		{
-			return c - ( 'a' - 'A' );
+			return static_cast<char>( c - ( 'a' - 'A' ) );
 		}
 		return c;
 	}
@@ -66,7 +69,7 @@ namespace mclo
 	{
 		if ( is_uppercase_letter( c ) )
 		{
-			return c + ( 'a' - 'A' );
+			return static_cast<char>( c + ( 'a' - 'A' ) );
 		}
 		return c;
 	}
@@ -74,7 +77,7 @@ namespace mclo
 	namespace detail
 	{
 		template <typename It>
-		concept char_iterator = std::convertible_to<std::iter_reference_t<It>, char&>;
+		concept char_iterator = std::input_iterator<It> && std::convertible_to<std::iter_reference_t<It>, char&>;
 
 		template <typename Range>
 		concept char_range =
@@ -83,8 +86,8 @@ namespace mclo
 		void to_upper_simd( char* first, char* const last ) noexcept;
 		void to_lower_simd( char* first, char* const last ) noexcept;
 
-		template <char_iterator It>
-		constexpr void to_upper_scalar( It first, It last ) noexcept
+		template <char_iterator It, std::sentinel_for<It> Sentinel>
+		constexpr void to_upper_scalar( It first, Sentinel last ) noexcept
 		{
 			while ( first != last )
 			{
@@ -93,8 +96,8 @@ namespace mclo
 			}
 		}
 
-		template <char_iterator It>
-		constexpr void to_lower_scalar( It first, It last ) noexcept
+		template <char_iterator It, std::sentinel_for<It> Sentinel>
+		constexpr void to_lower_scalar( It first, Sentinel last ) noexcept
 		{
 			while ( first != last )
 			{
@@ -105,52 +108,68 @@ namespace mclo
 	}
 
 	/// @brief Converts every character in the range [@p first, @p last) to uppercase in place.
-	/// @details Uses a SIMD implementation at runtime and a scalar one during constant evaluation.
+	/// @details Uses a SIMD implementation at runtime for contiguous iterators and a scalar one otherwise or during
+	/// constant evaluation.
 	/// @param first Iterator to the first character.
-	/// @param last Iterator past the last character.
-	template <detail::char_iterator It>
-	constexpr void to_upper( It first, It last ) noexcept
+	/// @param last Sentinel marking the end of the range.
+	template <detail::char_iterator It, std::sentinel_for<It> Sentinel>
+	constexpr void to_upper( It first, Sentinel last ) noexcept
 	{
-		if ( std::is_constant_evaluated() )
+		if ( first == last )
 		{
-			detail::to_upper_scalar( first, last );
+			return;
 		}
-		else
+		if constexpr ( std::contiguous_iterator<It> && std::sized_sentinel_for<Sentinel, It> )
 		{
-			detail::to_upper_simd( std::to_address( first ), std::to_address( last ) );
+			if ( !std::is_constant_evaluated() )
+			{
+				char* const begin_ptr = std::to_address( first );
+				detail::to_upper_simd( begin_ptr, begin_ptr + ( last - first ) );
+				return;
+			}
 		}
+		detail::to_upper_scalar( first, last );
 	}
 
 	/// @brief Converts every character in the range [@p first, @p last) to lowercase in place.
-	/// @details Uses a SIMD implementation at runtime and a scalar one during constant evaluation.
+	/// @details Uses a SIMD implementation at runtime for contiguous iterators and a scalar one otherwise or during
+	/// constant evaluation.
 	/// @param first Iterator to the first character.
-	/// @param last Iterator past the last character.
-	template <detail::char_iterator It>
-	constexpr void to_lower( It first, It last ) noexcept
+	/// @param last Sentinel marking the end of the range.
+	template <detail::char_iterator It, std::sentinel_for<It> Sentinel>
+	constexpr void to_lower( It first, Sentinel last ) noexcept
 	{
-		if ( std::is_constant_evaluated() )
+		if ( first == last )
 		{
-			detail::to_lower_scalar( first, last );
+			return;
 		}
-		else
+		if constexpr ( std::contiguous_iterator<It> && std::sized_sentinel_for<Sentinel, It> )
 		{
-			detail::to_lower_simd( std::to_address( first ), std::to_address( last ) );
+			if ( !std::is_constant_evaluated() )
+			{
+				char* const begin_ptr = std::to_address( first );
+				detail::to_lower_simd( begin_ptr, begin_ptr + ( last - first ) );
+				return;
+			}
 		}
+		detail::to_lower_scalar( first, last );
 	}
 
 	/// @brief Converts every character of @p string to uppercase in place.
-	/// @param string The character range to modify.
-	template <detail::char_range Container>
-	constexpr void to_upper( Container& string ) noexcept
+	/// @param string The lvalue or borrowed character range to modify.
+	template <detail::char_range Range>
+		requires( std::is_lvalue_reference_v<Range> || std::ranges::borrowed_range<Range> )
+	constexpr void to_upper( Range&& string ) noexcept
 	{
-		to_upper( std::begin( string ), std::end( string ) );
+		to_upper( std::ranges::begin( string ), std::ranges::end( string ) );
 	}
 
 	/// @brief Converts every character of @p string to lowercase in place.
-	/// @param string The character range to modify.
-	template <detail::char_range Container>
-	constexpr void to_lower( Container& string ) noexcept
+	/// @param string The lvalue or borrowed character range to modify.
+	template <detail::char_range Range>
+		requires( std::is_lvalue_reference_v<Range> || std::ranges::borrowed_range<Range> )
+	constexpr void to_lower( Range&& string ) noexcept
 	{
-		to_lower( std::begin( string ), std::end( string ) );
+		to_lower( std::ranges::begin( string ), std::ranges::end( string ) );
 	}
 }

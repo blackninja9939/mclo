@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mclo/string/ascii_string_utils.hpp"
+#include "mclo/string/string_buffer.hpp"
 #include "mclo/string/string_view_type.hpp"
 
 #include <string_view>
@@ -91,19 +91,6 @@ namespace mclo
 		const String& string, const string_view_t<String> to_trim = whitespace_characters_v<string_char_t<String>>
 	) noexcept
 	{
-		const string_view_t<String> view{ string };
-		auto start = view.find_first_not_of( to_trim );
-		if ( start == string_view_t<String>::npos )
-		{
-			return {};
-		}
-
-		const auto end = view.find_last_not_of( to_trim );
-		if ( end == string_view_t<String>::npos )
-		{
-			return view.substr( start );
-		}
-
-		return view.substr( start, end + 1 - start );
+		return trim_back( trim_front( string, to_trim ), to_trim );
 	}
 }

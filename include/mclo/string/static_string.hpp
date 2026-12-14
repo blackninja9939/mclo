@@ -1,6 +1,10 @@
 #pragma once
 
+#include <compare>
+#include <concepts>
+#include <functional>
 #include <string_view>
+#include <type_traits>
 
 namespace mclo
 {
@@ -35,11 +39,13 @@ namespace mclo
 		using const_pointer = typename view_type::const_pointer;
 		using reference = typename view_type::reference;
 		using const_reference = typename view_type::const_reference;
+		using const_iterator = typename view_type::const_iterator;
+		using iterator = const_iterator;
 		using size_type = typename view_type::size_type;
 		using difference_type = typename view_type::difference_type;
 
 		/// @brief Constructs an empty static string.
-		constexpr basic_static_string() = default;
+		constexpr basic_static_string() noexcept = default;
 
 		/// @brief Constructs from a string view, only at compile time so the referenced data is guaranteed static.
 		consteval basic_static_string( const view_type str ) noexcept
@@ -74,6 +80,12 @@ namespace mclo
 		{
 		}
 
+		/// @brief Returns @c true if the string is empty.
+		[[nodiscard]] constexpr bool empty() const noexcept
+		{
+			return m_str.empty();
+		}
+
 		/// @brief Returns the number of characters.
 		[[nodiscard]] constexpr size_type size() const noexcept
 		{
@@ -86,20 +98,69 @@ namespace mclo
 			return m_str.data();
 		}
 
+		/// @brief Returns an iterator to the first character.
+		[[nodiscard]] constexpr const_iterator begin() const noexcept
+		{
+			return m_str.begin();
+		}
+
+		/// @brief Returns an iterator past the last character.
+		[[nodiscard]] constexpr const_iterator end() const noexcept
+		{
+			return m_str.end();
+		}
+
+		/// @brief Returns an iterator to the first character.
+		[[nodiscard]] constexpr const_iterator cbegin() const noexcept
+		{
+			return m_str.cbegin();
+		}
+
+		/// @brief Returns an iterator past the last character.
+		[[nodiscard]] constexpr const_iterator cend() const noexcept
+		{
+			return m_str.cend();
+		}
+
 		/// @brief Converts to the underlying string view.
 		[[nodiscard]] constexpr operator view_type() const noexcept
 		{
 			return m_str;
 		}
 
-		/// @brief Formatting hook (for @c fmt / @c std::format) yielding the underlying view.
+		/// @brief Formatting hook for @c {fmt} yielding the underlying view.
 		friend const view_type& format_as( const basic_static_string& str ) noexcept
 		{
 			return str.m_str;
 		}
 
+		/// @brief Compares two static strings for equality by their contents.
+		[[nodiscard]] constexpr bool operator==( const basic_static_string& rhs ) const noexcept = default;
+
 		/// @brief Compares two static strings by their contents.
-		constexpr auto operator<=>( const basic_static_string& rhs ) const = default;
+		[[nodiscard]] constexpr auto operator<=>( const basic_static_string& rhs ) const noexcept = default;
+
+		/// @brief Compares a static string against a string-like value for equality.
+		template <typename String>
+			requires(
+				!std::same_as<std::remove_cvref_t<String>, basic_static_string>
+				&& std::convertible_to<const String&, view_type>
+			)
+		[[nodiscard]] friend constexpr bool operator==( const basic_static_string& lhs, const String& rhs ) noexcept
+		{
+			return lhs.m_str == view_type( rhs );
+		}
+
+		/// @brief Lexicographically orders a static string against a string-like value.
+		template <typename String>
+			requires(
+				!std::same_as<std::remove_cvref_t<String>, basic_static_string>
+				&& std::convertible_to<const String&, view_type>
+			)
+		[[nodiscard]] friend constexpr auto operator<=>( const basic_static_string& lhs, const String& rhs ) noexcept
+		{
+			return lhs.m_str <=> view_type( rhs );
+		}
 
 	private:
 		view_type m_str;

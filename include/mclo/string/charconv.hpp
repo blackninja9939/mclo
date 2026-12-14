@@ -1,7 +1,9 @@
 #pragma once
 
-#include <array>
+#include "mclo/numeric/standard_integer_type.hpp"
+
 #include <charconv>
+#include <concepts>
 #include <optional>
 #include <ranges>
 #include <string_view>
@@ -9,14 +11,20 @@
 
 namespace mclo
 {
+	namespace detail
+	{
+		template <typename T>
+		concept charconv_numeric = standard_integral<T> || std::floating_point<T>;
+	}
+
 	/// @brief Parses a value of type @p T from @p str using @c std::from_chars.
 	/// @details A thin wrapper returning an empty optional instead of an error code on failure. The whole string need
 	/// not be consumed; parsing stops at the first character that does not form part of the value.
-	/// @tparam T The arithmetic type to parse.
+	/// @tparam T The numeric type to parse (standard integer or floating-point type).
 	/// @param str The text to parse.
 	/// @param args Extra arguments forwarded to @c std::from_chars (such as a base or @c std::chars_format).
 	/// @return The parsed value, or @c std::nullopt if no value could be parsed.
-	template <typename T, typename... FromCharArgs>
+	template <detail::charconv_numeric T, typename... FromCharArgs>
 	[[nodiscard]] std::optional<T> from_string( const std::string_view str, FromCharArgs&&... args ) noexcept
 	{
 		T value;
@@ -31,13 +39,13 @@ namespace mclo
 	}
 
 	/// @brief Formats @p value into the buffer [@p first, @p last) using @c std::to_chars.
-	/// @tparam T The arithmetic type to format.
+	/// @tparam T The numeric type to format (standard integer or floating-point type).
 	/// @param first Pointer to the start of the output buffer.
 	/// @param last Pointer past the end of the output buffer.
 	/// @param value The value to format.
 	/// @param args Extra arguments forwarded to @c std::to_chars (such as a base, @c std::chars_format, or precision).
 	/// @return A view of the written characters, or an empty view if the buffer was too small.
-	template <typename T, typename... ToCharArgs>
+	template <detail::charconv_numeric T, typename... ToCharArgs>
 	[[nodiscard]] std::string_view to_string(
 		char* const first, char* const last, const T value, ToCharArgs&&... args
 	) noexcept
@@ -52,13 +60,13 @@ namespace mclo
 	}
 
 	/// @brief Formats @p value into the contiguous output range @p buffer using @c std::to_chars.
-	/// @tparam T The arithmetic type to format.
-	/// @param buffer The contiguous character buffer to write into.
+	/// @tparam T The numeric type to format (standard integer or floating-point type).
+	/// @param buffer The contiguous, sized character buffer to write into.
 	/// @param value The value to format.
 	/// @param args Extra arguments forwarded to @c std::to_chars.
 	/// @return A view of the written characters, or an empty view if the buffer was too small.
-	template <std::ranges::output_range<char> Range, typename T, typename... ToCharArgs>
-		requires( std::ranges::contiguous_range<Range> )
+	template <std::ranges::output_range<char> Range, detail::charconv_numeric T, typename... ToCharArgs>
+		requires( std::ranges::contiguous_range<Range> && std::ranges::sized_range<Range> )
 	[[nodiscard]] std::string_view to_string( Range&& buffer, const T value, ToCharArgs&&... args ) noexcept
 	{
 		return to_string(

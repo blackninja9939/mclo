@@ -13,10 +13,10 @@ namespace mclo::detail
 		for ( ; first != simd_last; first += char_batch::size )
 		{
 			const char_batch upper = to_upper_simd( first );
-			upper.store_unaligned( first );
+			upper.store_unaligned( reinterpret_cast<std::int8_t*>( first ) );
 		}
 
-		return to_upper_scalar( first, last );
+		to_upper_scalar( first, last );
 	}
 
 	void to_lower_simd( char* first, char* const last ) noexcept
@@ -27,9 +27,9 @@ namespace mclo::detail
 		for ( ; first != simd_last; first += char_batch::size )
 		{
 			const char_batch lower = to_lower_simd( first );
-			lower.store_unaligned( first );
+			lower.store_unaligned( reinterpret_cast<std::int8_t*>( first ) );
 		}
 
-		return to_lower_scalar( first, last );
+		to_lower_scalar( first, last );
 	}
 }

@@ -3,7 +3,18 @@
 #include "mclo/string/string_buffer.hpp"
 #include "mclo/string/string_buffer_io.hpp"
 
+#include <concepts>
+#include <iomanip>
 #include <sstream>
+#include <stdexcept>
+
+static_assert( !std::equality_comparable_with<mclo::string_buffer<16>, int> );
+static_assert( requires( const mclo::string_buffer<16>& a, const mclo::string_buffer<32>& b ) {
+	{ a == b } -> std::same_as<bool>;
+	{ b == a } -> std::same_as<bool>;
+	a <=> b;
+	b <=> a;
+} );
 
 TEST_CASE( "string_buffer from literal", "[string_buffer]" )
 {
@@ -135,3 +146,80 @@ TEST_CASE( "string_buffer contains", "[string_buffer]" )
 	CHECK( !str.contains( "yeet" ) );
 }
 #endif
+
+TEST_CASE( "string_buffer with contents, front back at and crend, return expected characters", "[string_buffer]" )
+{
+	mclo::string_buffer<64> str( "hello" );
+
+	CHECK( str.front() == 'h' );
+	CHECK( str.back() == 'o' );
+	CHECK( str.at( 1 ) == 'e' );
+	CHECK_THROWS_AS( ( void )str.at( 5 ), std::out_of_range );
+	CHECK( std::string( str.crbegin(), str.crend() ) == "olleh" );
+}
+
+TEST_CASE( "string_buffer, append and operator+= up to exact max_string_size, fills buffer cleanly", "[string_buffer]" )
+{
+	mclo::string_buffer<6> str( "he" );
+
+	str.append( "ll" );
+	str += 'o';
+
+	CHECK( str == "hello" );
+	CHECK( str.size() == str.max_size() );
+	CHECK( str.c_str()[ 5 ] == '\0' );
+}
+
+TEST_CASE(
+	"string_buffer, self-aliasing assign from substring view, preserves characters without corruption",
+	"[string_buffer]"
+)
+{
+	mclo::string_buffer<32> str( "abcdef" );
+
+	str.assign( std::string_view( str ).substr( 2 ) );
+
+	CHECK( str == "cdef" );
+}
+
+TEST_CASE(
+	"string_buffers of different capacities, equality and three-way comparisons, compare without ambiguity",
+	"[string_buffer]"
+)
+{
+	const mclo::string_buffer<16> small_buf( "alpha" );
+	const mclo::string_buffer<32> large_same( "alpha" );
+	const mclo::string_buffer<32> large_greater( "beta" );
+
+	CHECK( small_buf == large_same );
+	CHECK( large_same == small_buf );
+	CHECK( small_buf != large_greater );
+	CHECK( small_buf < large_greater );
+	CHECK( large_greater > small_buf );
+}
+
+TEST_CASE( "wstring_buffer, std::format with wide format string, formats correctly", "[string_buffer]" )
+{
+	const mclo::wstring_buffer<32> str( L"wide" );
+
+	const std::wstring formatted = std::format( L"[{}]", str );
+
+	CHECK( formatted == L"[wide]" );
+}
+
+TEST_CASE(
+	"string_buffer input streaming with width and capacity limits, stops without consuming extra characters",
+	"[string_buffer]"
+)
+{
+	std::istringstream stream( "abcdefg" );
+	mclo::string_buffer<5> buf;
+
+	stream >> std::setw( 3 ) >> buf;
+	CHECK( buf == "abc" );
+	CHECK( stream.good() );
+
+	stream >> buf;
+	CHECK( buf == "defg" );
+	CHECK( stream.good() );
+}

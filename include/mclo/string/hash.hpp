@@ -5,6 +5,8 @@
 #include "mclo/string/string_view_type.hpp"
 #include "mclo/utility/constexpr_hash.hpp"
 
+#include <concepts>
+#include <cstddef>
 #include <string_view>
 
 namespace mclo
@@ -36,12 +38,13 @@ namespace mclo
 		}
 	}
 
-	/// @brief Computes a compile-time-capable hash of a string-like value, ignoring ASCII case.
-	/// @tparam String A string, string view, character pointer, or character array type.
+	/// @brief Computes a compile-time-capable hash of a narrow @c char string-like value, ignoring ASCII case.
+	/// @tparam String A narrow @c char string, string view, character pointer, or character array type.
 	/// @param string The string to hash.
 	/// @param salt An optional seed mixed into the hash.
 	/// @return The case-insensitive hash value, equal for strings differing only in ASCII case.
 	template <typename String>
+		requires( std::same_as<string_char_t<String>, char> )
 	[[nodiscard]] constexpr std::size_t string_hash_ignore_case(
 		const String& string, const std::size_t salt = 0
 	) noexcept
@@ -72,6 +75,7 @@ namespace mclo
 		using is_transparent = void;
 
 		template <typename String>
+			requires( std::same_as<string_char_t<String>, char> )
 		[[nodiscard]] MCLO_STATIC_CALL_OPERATOR constexpr std::size_t operator()(
 			const String& string
 		) MCLO_CONST_CALL_OPERATOR noexcept

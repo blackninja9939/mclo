@@ -2,8 +2,10 @@
 
 #include "mclo/platform/cpp_feature_compat.hpp"
 #include "mclo/string/ascii_string_utils.hpp"
-#include "mclo/string/string_view_type.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <functional>
 #include <string_view>
 
 namespace mclo
@@ -18,9 +20,9 @@ namespace mclo
 		{
 			while ( size-- > 0 )
 			{
-				const char lhs_char = to_lower( *lhs++ );
-				const char rhs_char = to_lower( *rhs++ );
-				const int result = lhs_char - rhs_char;
+				const unsigned char lhs_char = static_cast<unsigned char>( to_lower( *lhs++ ) );
+				const unsigned char rhs_char = static_cast<unsigned char>( to_lower( *rhs++ ) );
+				const int result = static_cast<int>( lhs_char ) - static_cast<int>( rhs_char );
 				if ( result != 0 )
 				{
 					return result;
@@ -44,7 +46,7 @@ namespace mclo
 
 	/// @brief Compares two strings lexicographically, ignoring ASCII case.
 	/// @details Uses a SIMD implementation at runtime and a scalar one during constant evaluation. Only ASCII letters
-	/// are case-folded.
+	/// are case-folded to lowercase, and bytes are compared as @c unsigned @c char to match @c std::string_view.
 	/// @param lhs The first string.
 	/// @param rhs The second string.
 	/// @return A negative value if @p lhs orders before @p rhs, zero if they are case-insensitively equal, or a
@@ -94,7 +96,7 @@ namespace mclo
 		{
 			using is_transparent = void;
 
-			[[nodiscard]] MCLO_STATIC_CALL_OPERATOR constexpr std::size_t operator()(
+			[[nodiscard]] MCLO_STATIC_CALL_OPERATOR constexpr bool operator()(
 				const std::string_view lhs, const std::string_view rhs
 			) MCLO_CONST_CALL_OPERATOR noexcept
 			{

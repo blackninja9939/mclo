@@ -4,10 +4,15 @@
 #include "mclo/memory/byte_literals.hpp"
 #include "mclo/memory/flexible_array.hpp"
 
+#include <compare>
+#include <cstddef>
+#include <format>
+#include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 namespace mclo
 {
@@ -23,7 +28,7 @@ namespace mclo
 		public:
 			using handle = const string*;
 
-			[[nodiscard]] static string_flyweight_factory& instance() noexcept
+			[[nodiscard]] static string_flyweight_factory& instance()
 			{
 				static string_flyweight_factory instance;
 				return instance;
@@ -56,8 +61,7 @@ namespace mclo
 					return &*it;
 				}
 
-				string owned( str, m_arena );
-				return &*m_strings.insert( std::move( owned ) ).first;
+				return &*m_strings.emplace( str, m_arena ).first;
 			}
 
 			[[nodiscard]] static view get( const handle hdl ) noexcept
@@ -139,9 +143,15 @@ namespace mclo
 	{
 		using factory_t = detail::string_flyweight_factory<Domain, CharT, Traits>;
 
+		friend struct std::hash<basic_string_flyweight>;
+
 	public:
 		/// @brief The string view type used to read the interned string.
 		using view = std::basic_string_view<CharT, Traits>;
+		using value_type = CharT;
+		using traits_type = Traits;
+		using size_type = typename view::size_type;
+		using const_pointer = typename view::const_pointer;
 
 		/// @brief Constructs an empty flyweight that refers to no string.
 		constexpr basic_string_flyweight() noexcept = default;
@@ -167,24 +177,50 @@ namespace mclo
 			return factory_t::get( m_handle );
 		}
 
+		/// @brief Returns @c true if this flyweight refers to an empty string.
+		[[nodiscard]] constexpr bool empty() const noexcept
+		{
+			return m_handle == nullptr;
+		}
+
+		/// @brief Returns the number of characters in the referenced string.
+		[[nodiscard]] size_type size() const noexcept
+		{
+			return m_handle ? m_handle->size() : 0;
+		}
+
+		/// @brief Returns a pointer to the character data, or @c nullptr if empty.
+		[[nodiscard]] const_pointer data() const noexcept
+		{
+			return m_handle ? m_handle->data() : nullptr;
+		}
+
 		/// @brief Converts to a view of the referenced string.
 		[[nodiscard]] operator view() const noexcept
 		{
 			return get();
 		}
 
-		/// @brief Compares two flyweights. Cheap, as it compares interned handles, not string contents.
-		[[nodiscard]] constexpr auto operator<=>( const basic_string_flyweight& other ) const noexcept = default;
+		/// @brief Compares two flyweights for equality in O(1) by comparing their interned handles.
+		[[nodiscard]] constexpr bool operator==( const basic_string_flyweight& other ) const noexcept = default;
+
+		/// @brief Establishes a strict total order on flyweights in O(1) by comparing interned handle addresses.
+		/// @note This order is based on pointer address rather than lexicographical string content and may vary
+		/// between program runs.
+		[[nodiscard]] constexpr std::strong_ordering operator<=>( const basic_string_flyweight& other ) const noexcept
+		{
+			return std::compare_three_way{}( m_handle, other.m_handle );
+		}
 
 		/// @brief Swaps the referenced strings of two flyweights.
-		void swap( basic_string_flyweight& other ) noexcept
+		constexpr void swap( basic_string_flyweight& other ) noexcept
 		{
 			using std::swap;
 			swap( m_handle, other.m_handle );
 		}
 
 		/// @brief Swaps the referenced strings of two flyweights.
-		friend void swap( basic_string_flyweight& lhs, basic_string_flyweight& rhs ) noexcept
+		friend constexpr void swap( basic_string_flyweight& lhs, basic_string_flyweight& rhs ) noexcept
 		{
 			lhs.swap( rhs );
 		}
@@ -201,7 +237,7 @@ namespace mclo
 	template <typename Domain = void>
 	using wstring_flyweight = basic_string_flyweight<Domain, wchar_t>;
 
-#ifdef __cpp_lib_char8_t
+#ifdef __cpp_char8_t
 	/// @brief A @ref basic_string_flyweight of @c char8_t.
 	template <typename Domain = void>
 	using u8string_flyweight = basic_string_flyweight<Domain, char8_t>;
@@ -214,4 +250,31 @@ namespace mclo
 	/// @brief A @ref basic_string_flyweight of @c char32_t.
 	template <typename Domain = void>
 	using u32string_flyweight = basic_string_flyweight<Domain, char32_t>;
+}
+
+namespace std
+{
+	template <typename Domain, typename CharT, typename Traits>
+	struct formatter<mclo::basic_string_flyweight<Domain, CharT, Traits>, CharT>
+		: formatter<typename mclo::basic_string_flyweight<Domain, CharT, Traits>::view, CharT>
+	{
+		using view = typename mclo::basic_string_flyweight<Domain, CharT, Traits>::view;
+
+		template <typename FormatContext>
+		auto format( const mclo::basic_string_flyweight<Domain, CharT, Traits>& value, FormatContext& ctx ) const
+		{
+			return formatter<view, CharT>::format( value.get(), ctx );
+		}
+	};
+
+	template <typename Domain, typename CharT, typename Traits>
+	struct hash<mclo::basic_string_flyweight<Domain, CharT, Traits>>
+	{
+		[[nodiscard]] std::size_t operator()(
+			const mclo::basic_string_flyweight<Domain, CharT, Traits>& value
+		) const noexcept
+		{
+			return std::hash<const void*>{}( value.m_handle );
+		}
+	};
 }

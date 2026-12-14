@@ -88,3 +88,29 @@ TEMPLATE_LIST_TEST_CASE( "string_flyweight swap", "[string_flyweight]", mclo::me
 		CHECK( handle2 == hello_world<TestType> );
 	}
 }
+
+TEST_CASE(
+	"string_flyweight, empty size data hash format and three-way ordering, behave consistently", "[string_flyweight]"
+)
+{
+	using flyweight = mclo::string_flyweight<struct extra_domain>;
+
+	const flyweight empty_handle;
+	const flyweight empty_from_view( "" );
+	const flyweight a1( "alpha" );
+	const flyweight a2( "alpha" );
+	const flyweight b( "beta" );
+
+	CHECK( empty_handle.empty() );
+	CHECK( empty_handle.size() == 0 );
+	CHECK( empty_handle.data() == nullptr );
+	CHECK( empty_handle == empty_from_view );
+
+	CHECK_FALSE( a1.empty() );
+	CHECK( a1.size() == 5 );
+	CHECK( a1.data() == a2.data() );
+	CHECK( std::hash<flyweight>{}( a1 ) == std::hash<flyweight>{}( a2 ) );
+	CHECK( std::format( "{}", a1 ) == "alpha" );
+	CHECK( ( a1 <=> a2 ) == std::strong_ordering::equal );
+	CHECK( ( ( a1 < b ) != ( b < a1 ) ) );
+}

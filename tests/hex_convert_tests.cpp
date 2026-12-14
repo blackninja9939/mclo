@@ -235,3 +235,13 @@ TEST_CASE( "from_hex span roundtrips with to_hex for all byte values", "[hex_con
 
 	CHECK_THAT( decoded, RangeEquals( original ) );
 }
+
+TEST_CASE( "constexpr bytes, to_hex and to_hex_upper returning std::string, evaluate at compile time", "[hex_convert]" )
+{
+	constexpr bool matches = []() constexpr {
+		constexpr std::array<std::uint8_t, 2> bytes{ 0xAB, 0x0F };
+		return mclo::to_hex( bytes ) == "ab0f" && mclo::to_hex_upper( bytes ) == "AB0F";
+	}();
+
+	STATIC_CHECK( matches );
+}

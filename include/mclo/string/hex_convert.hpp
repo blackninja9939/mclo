@@ -3,6 +3,7 @@
 #include "mclo/container/span.hpp"
 #include "mclo/debug/assert.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -14,10 +15,10 @@ namespace mclo
 	/// @return @c true if the character is a hexadecimal digit, @c false otherwise.
 	[[nodiscard]] constexpr bool is_hex( const char c ) noexcept
 	{
-		const std::uint32_t x = c;
+		const std::uint32_t x = static_cast<std::uint32_t>( c );
 		const std::uint32_t a = ( x - '0' ) <= 9;
 		const std::uint32_t b = ( ( x | 32 ) - 'a' ) <= 5;
-		return a | b;
+		return ( a | b ) != 0;
 	}
 
 	/// @brief Converts a hexadecimal character to its corresponding 4-bit integer value.
@@ -26,22 +27,21 @@ namespace mclo
 	/// @pre @p c must be a valid hexadecimal digit. The behavior is undefined for invalid input.
 	[[nodiscard]] constexpr std::uint8_t from_hex( const char c ) noexcept
 	{
-		return ( ( c & 0xf ) + ( c >> 6 ) * 9 );
+		MCLO_DEBUG_ASSERT( is_hex( c ), "Character is not a valid hexadecimal digit" );
+		return static_cast<std::uint8_t>( ( c & 0xf ) + ( c >> 6 ) * 9 );
 	}
 
-	/// @brief Converts a 4-bit value to its corresponding lowercase hexadecimal character.
-	/// @param value The 4-bit value to convert (0-15).
-	/// @return The hexadecimal character corresponding to the input value ('0'-'9', 'a'-'f').
-	/// @pre @p value must be in the range 0-15. The behavior is undefined for values outside this range.
+	/// @brief Converts the low 4 bits of @p value to their corresponding lowercase hexadecimal character.
+	/// @param value The byte whose low nibble (@c value & 0x0F) is converted.
+	/// @return The hexadecimal character corresponding to the low nibble ('0'-'9', 'a'-'f').
 	[[nodiscard]] constexpr char to_hex( const std::uint8_t value ) noexcept
 	{
 		return "0123456789abcdef"[ value & 0x0F ];
 	}
 
-	/// @brief Converts a 4-bit value to its corresponding uppercase hexadecimal character.
-	/// @param value The 4-bit value to convert (0-15).
-	/// @return The uppercase hexadecimal character corresponding to the input value ('0'-'9', 'A'-'F').
-	/// @pre @p value must be in the range 0-15. The behavior is undefined for values outside this range.
+	/// @brief Converts the low 4 bits of @p value to their corresponding uppercase hexadecimal character.
+	/// @param value The byte whose low nibble (@c value & 0x0F) is converted.
+	/// @return The uppercase hexadecimal character corresponding to the low nibble ('0'-'9', 'A'-'F').
 	[[nodiscard]] constexpr char to_hex_upper( const std::uint8_t value ) noexcept
 	{
 		return "0123456789ABCDEF"[ value & 0x0F ];
@@ -93,7 +93,7 @@ namespace mclo
 	/// @brief Converts a span of bytes to a lowercase hexadecimal string.
 	/// @param input The bytes to convert.
 	/// @return A string containing the lowercase hexadecimal representation of the input bytes.
-	[[nodiscard]] inline std::string to_hex( const mclo::span<const std::uint8_t> input )
+	[[nodiscard]] constexpr std::string to_hex( const mclo::span<const std::uint8_t> input )
 	{
 		std::string result( input.size() * 2, '\0' );
 		to_hex( input, result );
@@ -103,7 +103,7 @@ namespace mclo
 	/// @brief Converts a span of bytes to an uppercase hexadecimal string.
 	/// @param input The bytes to convert.
 	/// @return A string containing the uppercase hexadecimal representation of the input bytes.
-	[[nodiscard]] inline std::string to_hex_upper( const mclo::span<const std::uint8_t> input )
+	[[nodiscard]] constexpr std::string to_hex_upper( const mclo::span<const std::uint8_t> input )
 	{
 		std::string result( input.size() * 2, '\0' );
 		to_hex_upper( input, result );

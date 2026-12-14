@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <string_view>
+#include <type_traits>
 
 namespace mclo
 {
@@ -38,11 +40,11 @@ namespace mclo
 	}
 
 	/// @brief The @c std::basic_string_view type corresponding to the string-like type @p String.
-	/// @details Maps owning strings, string views, character pointers, and character arrays to the matching
-	/// @c std::basic_string_view, letting generic code accept any string-like input.
+	/// @details Maps owning strings, string views, character pointers, and character arrays (stripping cv-ref
+	/// qualifiers) to the matching @c std::basic_string_view, letting generic code accept any string-like input.
 	/// @tparam String A string, string view, character pointer, or character array type.
 	template <typename String>
-	using string_view_t = typename detail::string_view<String>::type;
+	using string_view_t = typename detail::string_view<std::remove_cvref_t<String>>::type;
 
 	/// @brief The character type of the string-like type @p String.
 	/// @tparam String A string, string view, character pointer, or character array type.

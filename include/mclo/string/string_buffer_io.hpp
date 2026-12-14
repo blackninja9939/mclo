@@ -1,9 +1,10 @@
 #pragma once
 
-#include "string_buffer.hpp"
+#include "mclo/string/string_buffer.hpp"
 
-#include <iosfwd>
+#include <istream>
 #include <locale>
+#include <ostream>
 
 namespace mclo
 {
@@ -42,34 +43,34 @@ namespace mclo
 
 			try
 			{
-				size_type size;
+				size_type remaining;
 				if ( 0 < is.width() && static_cast<size_type>( is.width() ) < str.max_size() )
 				{
-					size = static_cast<size_type>( is.width() );
+					remaining = static_cast<size_type>( is.width() );
 				}
 				else
 				{
-					size = str.max_size();
+					remaining = str.max_size();
 				}
 
-				typename traits::int_type meta = is.rdbuf()->sgetc();
-
-				for ( ; 0 < size; --size, meta = is.rdbuf()->snextc() )
+				for ( ; remaining > 0; --remaining )
 				{
+					const typename traits::int_type meta = is.rdbuf()->sgetc();
 					if ( traits::eq_int_type( traits::eof(), meta ) )
 					{
 						state |= istream_type::eofbit;
 						break;
 					}
-					else if ( ctype_facet.is( char_ctype::space, traits::to_char_type( meta ) ) )
+
+					const CharT ch = traits::to_char_type( meta );
+					if ( ctype_facet.is( char_ctype::space, ch ) )
 					{
 						break;
 					}
-					else
-					{
-						str.push_back( traits::to_char_type( meta ) );
-						changed = true;
-					}
+
+					str.push_back( ch );
+					changed = true;
+					is.rdbuf()->sbumpc();
 				}
 			}
 			catch ( ... )
@@ -80,13 +81,17 @@ namespace mclo
 				}
 				catch ( ... )
 				{
-					// Discard the exception this sets to re-raise our more meaningful one
+					// Swallow ios_base::failure so we rethrow the original exception only if badbit is enabled
 				}
-				throw;
+				if ( ( is.exceptions() & istream_type::badbit ) != 0 )
+				{
+					throw;
+				}
 			}
+
+			is.width( 0 );
 		}
 
-		is.width( 0 );
 		if ( !changed )
 		{
 			state |= istream_type::failbit;

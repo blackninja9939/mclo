@@ -80,3 +80,19 @@ TEST_CASE( "static_string hashes as stored string", "[static_string]" )
 	const std::hash<std::string_view> string_view_hasher;
 	CHECK( static_string_hasher( str ) == string_view_hasher( view ) );
 }
+
+TEST_CASE( "static_string, empty iterators and view comparisons, match underlying view", "[static_string]" )
+{
+	constexpr mclo::static_string empty_str;
+	constexpr mclo::static_string hello( "Hello" );
+	constexpr mclo::static_string world( "World" );
+
+	STATIC_CHECK( empty_str.empty() );
+	STATIC_CHECK_FALSE( hello.empty() );
+	STATIC_CHECK( hello == "Hello" );
+	STATIC_CHECK( "Hello" == hello );
+	STATIC_CHECK( hello != "World" );
+	STATIC_CHECK( hello < world );
+	STATIC_CHECK( hello < "World" );
+	STATIC_CHECK( std::string_view( hello.begin(), hello.end() ) == "Hello" );
+}

@@ -1,28 +1,46 @@
 #pragma once
 
-#include "ascii_string_utils.hpp"
-
 #include "mclo/debug/assert.hpp"
+#include "mclo/string/ascii_string_utils.hpp"
 
 #include <array>
 #include <compare>
+#include <concepts>
+#include <cstddef>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
+	template <typename CharT, std::size_t Size>
+	class basic_string_buffer;
+
+	namespace detail
+	{
+		template <typename T>
+		constexpr bool is_string_buffer_v = false;
+
+		template <typename CharT, std::size_t Size>
+		constexpr bool is_string_buffer_v<basic_string_buffer<CharT, Size>> = true;
+	}
+
 	/// @brief A fixed-capacity, null-terminated string stored entirely inline with no heap allocation.
 	/// @details Holds up to @c Size-1 characters plus a null terminator in an inline @c std::array, providing a
 	/// @c std::string -like interface without dynamic allocation. Exceeding the capacity is a precondition violation
 	/// rather than a reallocation. Convertible to a @c std::basic_string_view and usable with @c std::format and
 	/// @c std::hash.
 	/// @tparam CharT The character type.
-	/// @tparam Size The total inline buffer size; the maximum string length is @c Size-1.
+	/// @tparam Size The total inline buffer size; must be at least 1. The maximum string length is @c Size-1.
 	template <typename CharT, std::size_t Size>
 	class basic_string_buffer
 	{
+		static_assert( Size > 0, "Size must be at least 1 to store null terminator" );
+
 	public:
 		using storage_type = std::array<CharT, Size>;
 		using traits_type = std::char_traits<CharT>;
@@ -74,16 +92,33 @@ namespace mclo
 
 		/// @brief Constructs from a string view.
 		/// @pre The view's size must not exceed @ref max_string_size.
-		constexpr basic_string_buffer( const view_type& str ) noexcept
+		constexpr basic_string_buffer( const view_type str ) noexcept
 		{
 			assign( str );
+		}
+
+		/// @brief Replaces the contents with a character array literal.
+		template <std::size_t OtherSize>
+			requires( OtherSize <= Size )
+		constexpr basic_string_buffer& operator=( const value_type ( &array )[ OtherSize ] ) noexcept
+		{
+			assign( array );
+			return *this;
+		}
+
+		/// @brief Replaces the contents with the characters of @p str.
+		/// @pre The view's size must not exceed @ref max_string_size.
+		constexpr basic_string_buffer& operator=( const view_type str ) noexcept
+		{
+			assign( str );
+			return *this;
 		}
 
 		// Assign
 
 		/// @brief Replaces the contents with @p count copies of @p ch.
 		/// @pre @p count must not exceed @ref max_string_size.
-		constexpr void assign( const size_type count, value_type ch ) noexcept
+		constexpr void assign( const size_type count, const value_type ch ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( count <= max_string_size, "Count larger than max string size" );
 			traits_assign( m_data.data(), count, ch );
@@ -96,7 +131,7 @@ namespace mclo
 			requires( OtherSize <= Size )
 		constexpr void assign( const basic_string_buffer<CharT, OtherSize>& str ) noexcept
 		{
-			assign_with_null( str.data(), str.size() );
+			assign( str.data(), str.size() );
 		}
 
 		/// @brief Replaces the contents with a character array literal.
@@ -104,7 +139,7 @@ namespace mclo
 			requires( OtherSize <= Size )
 		constexpr void assign( const value_type ( &str )[ OtherSize ] ) noexcept
 		{
-			assign_with_null( str, OtherSize - 1 );
+			assign( str, OtherSize - 1 );
 		}
 
 		/// @brief Replaces the contents with @p size characters copied from @p str.
@@ -112,14 +147,17 @@ namespace mclo
 		constexpr void assign( const const_pointer str, const size_type size ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( size <= max_string_size, "Size larger than max string size" );
-			traits_copy( m_data.data(), str, size );
+			if ( size > 0 )
+			{
+				traits_move( m_data.data(), str, size );
+			}
 			m_length = size;
 			null_terminate_end();
 		}
 
 		/// @brief Replaces the contents with the characters of @p str.
 		/// @pre The view's size must not exceed @ref max_string_size.
-		constexpr void assign( const view_type& str ) noexcept
+		constexpr void assign( const view_type str ) noexcept
 		{
 			assign( str.data(), str.size() );
 		}
@@ -176,12 +214,12 @@ namespace mclo
 		[[nodiscard]] constexpr reference back() noexcept
 		{
 			MCLO_DEBUG_ASSERT( m_length > 0, "Container is empty" );
-			return m_data.back();
+			return m_data[ m_length - 1 ];
 		}
 		[[nodiscard]] constexpr const_reference back() const noexcept
 		{
 			MCLO_DEBUG_ASSERT( m_length > 0, "Container is empty" );
-			return m_data.back();
+			return m_data[ m_length - 1 ];
 		}
 
 		/// @brief Returns a pointer to the null-terminated character buffer.
@@ -259,7 +297,7 @@ namespace mclo
 		{
 			return std::make_reverse_iterator( begin() );
 		}
-		[[nodiscard]] constexpr const_reverse_iterator rcend() const noexcept
+		[[nodiscard]] constexpr const_reverse_iterator crend() const noexcept
 		{
 			return std::make_reverse_iterator( cbegin() );
 		}
@@ -316,13 +354,6 @@ namespace mclo
 			null_terminate_end();
 		}
 
-		/*
-		 * Must: append, operator+=
-		 * Nice: insert, erase
-		 * Low prio: replace
-		 * Low prio but easy:  copy
-		 */
-
 		/// @brief Swaps the contents with @p other.
 		constexpr void swap( basic_string_buffer& other ) noexcept
 		{
@@ -348,7 +379,7 @@ namespace mclo
 
 			if ( count > m_length )
 			{
-				std::fill_n( end(), count - m_length, ch );
+				traits_assign( m_data.data() + m_length, count - m_length, ch );
 			}
 
 			// Want to set length and terminate for trimming and growing, trimming just ignores existing characters and
@@ -364,9 +395,8 @@ namespace mclo
 			MCLO_DEBUG_ASSERT( count <= max_string_size, "Count larger than max string size" );
 			if ( count > m_length )
 			{
-				// We know we're filling null terminator so do it as part of the fill_n itself so do not call
-				// null_terminate_end
-				std::fill_n( end(), count - m_length + 1, value_type() );
+				// Include the trailing null terminator in the fill so null_terminate_end is not needed separately
+				traits_assign( m_data.data() + m_length, count - m_length + 1, value_type() );
 				m_length = count;
 			}
 			else if ( count < m_length )
@@ -396,23 +426,49 @@ namespace mclo
 
 		/// @brief Appends the characters of @p string to the end.
 		/// @pre The combined length must not exceed @ref max_string_size.
-		constexpr void append( const view_type& string ) noexcept
+		constexpr void append( const view_type string ) noexcept
 		{
 			MCLO_DEBUG_ASSERT(
-				string.size() + m_length < max_string_size, "Count would be larger than max string size"
+				string.size() <= max_string_size - m_length, "Count would be larger than max string size"
 			);
-			traits_copy( m_data.data() + m_length, string.data(), string.size() );
-			m_length += string.size();
-			null_terminate_end();
+			if ( !string.empty() )
+			{
+				traits_move( m_data.data() + m_length, string.data(), string.size() );
+				m_length += string.size();
+				null_terminate_end();
+			}
 		}
 
-		// Search
+		/// @brief Appends @p count copies of @p ch to the end.
+		/// @pre The combined length must not exceed @ref max_string_size.
+		constexpr void append( const size_type count, const value_type ch ) noexcept
+		{
+			MCLO_DEBUG_ASSERT( count <= max_string_size - m_length, "Count would be larger than max string size" );
+			if ( count > 0 )
+			{
+				traits_assign( m_data.data() + m_length, count, ch );
+				m_length += count;
+				null_terminate_end();
+			}
+		}
 
-		// find, rfind, find_first/last_(not)of
+		/// @brief Appends the characters of @p string to the end.
+		/// @pre The combined length must not exceed @ref max_string_size.
+		constexpr basic_string_buffer& operator+=( const view_type string ) noexcept
+		{
+			append( string );
+			return *this;
+		}
+
+		/// @brief Appends a single character to the end.
+		/// @pre The string must have room for one more character.
+		constexpr basic_string_buffer& operator+=( const value_type ch ) noexcept
+		{
+			push_back( ch );
+			return *this;
+		}
 
 		// Operations
-
-		// substr
 
 		/// @brief Lexicographically compares against another string buffer.
 		/// @return A negative, zero, or positive value as with @c std::string::compare.
@@ -422,15 +478,8 @@ namespace mclo
 			return compare( view_type( str ) );
 		}
 
-		/// @brief Lexicographically compares against a character array literal.
-		template <std::size_t OtherSize>
-		[[nodiscard]] constexpr int compare( const value_type ( &str )[ OtherSize ] ) const noexcept
-		{
-			return compare( view_type( str ) );
-		}
-
 		/// @brief Lexicographically compares against a string view.
-		[[nodiscard]] constexpr int compare( const view_type& str ) const noexcept
+		[[nodiscard]] constexpr int compare( const view_type str ) const noexcept
 		{
 			return view_type( *this ).compare( str );
 		}
@@ -488,19 +537,13 @@ namespace mclo
 #endif
 
 	private:
-		static constexpr void traits_copy( pointer dest, const const_pointer src, const size_type count ) noexcept
+		static constexpr void traits_move( pointer dest, const const_pointer src, const size_type count ) noexcept
 		{
-			traits_type::copy( dest, src, count );
+			traits_type::move( dest, src, count );
 		}
 		static constexpr void traits_assign( pointer ptr, const size_type count, const value_type ch ) noexcept
 		{
 			traits_type::assign( ptr, count, ch );
-		}
-
-		constexpr void assign_with_null( const const_pointer str, const size_type size ) noexcept
-		{
-			traits_copy( m_data.data(), str, size + 1 );
-			m_length = size;
 		}
 
 		constexpr void null_terminate_end() noexcept
@@ -514,8 +557,34 @@ namespace mclo
 
 	// Comparison operators
 
+	/// @brief Compares two string buffers of the same or different capacities for equality.
+	template <typename CharT, std::size_t Size, std::size_t OtherSize>
+		requires( Size <= OtherSize )
+	[[nodiscard]] constexpr bool operator==(
+		const basic_string_buffer<CharT, Size>& lhs, const basic_string_buffer<CharT, OtherSize>& rhs
+	) noexcept
+	{
+		using view_type = typename basic_string_buffer<CharT, Size>::view_type;
+		return view_type( lhs ) == view_type( rhs );
+	}
+
+	/// @brief Lexicographically orders two string buffers of the same or different capacities.
+	template <typename CharT, std::size_t Size, std::size_t OtherSize>
+		requires( Size <= OtherSize )
+	[[nodiscard]] constexpr auto operator<=>(
+		const basic_string_buffer<CharT, Size>& lhs, const basic_string_buffer<CharT, OtherSize>& rhs
+	) noexcept
+	{
+		using view_type = typename basic_string_buffer<CharT, Size>::view_type;
+		return view_type( lhs ) <=> view_type( rhs );
+	}
+
 	/// @brief Compares a string buffer with any string-like value for equality.
 	template <typename CharT, std::size_t Size, typename String>
+		requires(
+			!detail::is_string_buffer_v<std::remove_cvref_t<String>>
+			&& std::convertible_to<const String&, typename basic_string_buffer<CharT, Size>::view_type>
+		)
 	[[nodiscard]] constexpr bool operator==( const basic_string_buffer<CharT, Size>& lhs, const String& rhs ) noexcept
 	{
 		using view_type = typename basic_string_buffer<CharT, Size>::view_type;
@@ -524,6 +593,10 @@ namespace mclo
 
 	/// @brief Lexicographically orders a string buffer against any string-like value.
 	template <typename CharT, std::size_t Size, typename String>
+		requires(
+			!detail::is_string_buffer_v<std::remove_cvref_t<String>>
+			&& std::convertible_to<const String&, typename basic_string_buffer<CharT, Size>::view_type>
+		)
 	[[nodiscard]] constexpr auto operator<=>( const basic_string_buffer<CharT, Size>& lhs, const String& rhs ) noexcept
 	{
 		using view_type = typename basic_string_buffer<CharT, Size>::view_type;
@@ -581,9 +654,16 @@ namespace mclo
 namespace std
 {
 	template <typename CharT, std::size_t Size>
-	struct formatter<mclo::basic_string_buffer<CharT, Size>>
-		: formatter<typename mclo::basic_string_buffer<CharT, Size>::view_type>
+	struct formatter<mclo::basic_string_buffer<CharT, Size>, CharT>
+		: formatter<typename mclo::basic_string_buffer<CharT, Size>::view_type, CharT>
 	{
+		using view_type = typename mclo::basic_string_buffer<CharT, Size>::view_type;
+
+		template <typename FormatContext>
+		auto format( const mclo::basic_string_buffer<CharT, Size>& value, FormatContext& ctx ) const
+		{
+			return formatter<view_type, CharT>::format( view_type( value ), ctx );
+		}
 	};
 
 	template <typename CharT, std::size_t Size>
