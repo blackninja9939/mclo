@@ -74,3 +74,15 @@ TEST_CASE(
 	CHECK( it3->second == 100 );
 	CHECK( calls == 2 );
 }
+
+TEST_CASE(
+	"lazy_convert_construct, lvalue factory and nothrow propagation, construct and convert cleanly", "[utility]"
+)
+{
+	const auto factory = []() noexcept { return 123; };
+	const mclo::lazy_convert_construct lazy( factory );
+	static_assert( noexcept( static_cast<int>( lazy ) ) );
+
+	const int value = lazy;
+	CHECK( value == 123 );
+}

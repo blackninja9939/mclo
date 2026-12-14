@@ -353,3 +353,33 @@ TEST_CASE( "visit_state_machine_transitions walks every edge with its types", "[
 	CHECK( saw_self_loop ); // red -> red via hold
 	CHECK( saw_red_to_green );
 }
+
+namespace
+{
+	struct quoted_state;
+	struct quoted_transition
+	{
+		static constexpr std::string_view transition_name = "say \"hi\"\\bye";
+		quoted_state operator()( quoted_state&& state ) const noexcept;
+	};
+	struct quoted_state
+	{
+		static constexpr std::string_view state_name = "State \"A\"\\1";
+		using transitions = std::variant<quoted_transition>;
+	};
+	quoted_state quoted_transition::operator()( quoted_state&& state ) const noexcept
+	{
+		return std::move( state );
+	}
+}
+
+TEST_CASE(
+	"state_machine_to_dot, state and transition names with quotes and backslashes, escapes DOT strings",
+	"[state_machine]"
+)
+{
+	const std::string dot = mclo::state_machine_to_dot<mclo::state_machine<quoted_state>>();
+
+	CHECK( dot.find( "\"State \\\"A\\\"\\\\1\" -> \"State \\\"A\\\"\\\\1\"" ) != std::string::npos );
+	CHECK( dot.find( "[label=\"say \\\"hi\\\"\\\\bye\"]" ) != std::string::npos );
+}

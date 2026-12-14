@@ -43,16 +43,28 @@ namespace mclo
 			}
 		}
 
+		inline void append_dot_escaped( std::string& out, const std::string_view text )
+		{
+			for ( const char ch : text )
+			{
+				if ( ch == '"' || ch == '\\' )
+				{
+					out.push_back( '\\' );
+				}
+				out.push_back( ch );
+			}
+		}
+
 		inline void append_dot_edge(
 			std::string& out, const std::string_view from, const std::string_view label, const std::string_view to
 		)
 		{
 			out += "    \"";
-			out += from;
+			append_dot_escaped( out, from );
 			out += "\" -> \"";
-			out += to;
+			append_dot_escaped( out, to );
 			out += "\" [label=\"";
-			out += label;
+			append_dot_escaped( out, label );
 			out += "\"];\n";
 		}
 	}

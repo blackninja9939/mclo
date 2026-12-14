@@ -37,11 +37,17 @@ TEMPLATE_LIST_TEST_CASE( "lookup_value_or with absent key returns default", "[ma
 
 TEMPLATE_LIST_TEST_CASE( "lookup_ref_or with present key returns reference to value", "[map_lookup]", test_types )
 {
-	// Verify that the deleted rvalue overload prevents passing a temporary as the default value
+	// Verify that the deleted rvalue overload prevents passing a temporary as the default value, and that
+	// implicitly convertible types (e.g. string literals) cannot silently construct a dangling temporary.
 	static_assert(
 		!requires( const TestType& m, const typename TestType::key_type& k ) {
 			mclo::lookup_ref_or( m, k, typename TestType::mapped_type{} );
 		}, "lookup_ref_or should not accept an rvalue default"
+	);
+	static_assert(
+		!requires( const TestType& m, const typename TestType::key_type& k ) {
+			mclo::lookup_ref_or( m, k, "literal" );
+		}, "lookup_ref_or should not accept implicitly convertible types that would create a dangling temporary"
 	);
 
 	TestType map;

@@ -1,9 +1,9 @@
 #pragma once
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <string>
 
 namespace mclo
@@ -15,13 +15,13 @@ namespace mclo
 	struct sem_version final
 	{
 		/// @brief The major version, incremented for breaking changes.
-		std::uint8_t major;
+		std::uint8_t major = 0;
 
 		/// @brief The minor version, incremented for backward compatible additions.
-		std::uint8_t minor;
+		std::uint8_t minor = 0;
 
 		/// @brief The patch version, incremented for backward compatible fixes.
-		std::uint8_t patch;
+		std::uint8_t patch = 0;
 
 		/// @brief Checks whether this version satisfies a required version.
 		/// @details This version satisfies @p other when it has the same @ref major version and a @ref minor version
@@ -50,13 +50,13 @@ namespace mclo
 
 		/// @brief Converts the version to a "major.minor.patch" string.
 		/// @return The string representation of the version.
-		std::string to_string() const;
+		[[nodiscard]] std::string to_string() const;
 	};
 
-	/// @brief Formats a version as its string representation for use with fmtlib/std::format.
+	/// @brief Formats a version as its string representation for use with @c {fmt}.
 	/// @param version The version to format.
 	/// @return The string representation of @p version.
-	std::string format_as( const sem_version& version );
+	[[nodiscard]] std::string format_as( const sem_version& version );
 }
 
 template <>

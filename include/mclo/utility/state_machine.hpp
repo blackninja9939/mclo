@@ -109,11 +109,13 @@ namespace mclo
 			const std::size_t old_index = m_state.index();
 			std::visit(
 				[ this, &selector ]( auto& state ) {
-					auto transition = std::forward<Selector>( selector )( std::as_const( state ) );
+					using current_state = std::remove_cvref_t<decltype( state )>;
+					state_transitions_t<current_state> transition =
+						std::forward<Selector>( selector )( std::as_const( state ) );
 					std::visit(
 						[ this, &state ]( auto&& chosen ) {
-							using next_state = std::remove_cvref_t<
-								std::invoke_result_t<decltype( chosen ), std::remove_reference_t<decltype( state )>>>;
+							using next_state =
+								std::remove_cvref_t<std::invoke_result_t<decltype( chosen ), current_state&&>>;
 							m_state.template emplace<next_state>(
 								std::forward<decltype( chosen )>( chosen )( std::move( state ) )
 							);
@@ -183,6 +185,9 @@ namespace mclo
 		{
 			return std::visit( std::forward<Visitor>( visitor ), m_state );
 		}
+
+		/// @brief Compares two state machines for equality by comparing their active states.
+		[[nodiscard]] constexpr bool operator==( const state_machine& other ) const = default;
 
 	private:
 		variant_type m_state;

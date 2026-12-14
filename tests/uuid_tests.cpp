@@ -1,9 +1,11 @@
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <mclo/utility/array.hpp>
 #include <mclo/utility/uuid.hpp>
 
 #include "consteval_check.hpp"
+#include "mclo/random/xoshiro256plusplus.hpp"
 
 #include <random>
 
@@ -179,4 +181,39 @@ TEST_CASE( "uuid, try_parse with invalid hex character, returns nullopt", "[uuid
 TEST_CASE( "uuid, try_parse with empty string, returns nullopt", "[uuid]" )
 {
 	CONSTEVAL_CHECK_FALSE( mclo::uuid::try_parse( "" ).has_value() );
+}
+
+TEST_CASE( "uuid, try_parse with trailing misplaced hyphen, returns nullopt", "[uuid]" )
+{
+	CONSTEVAL_CHECK_FALSE( mclo::uuid::try_parse( "12345678-9abc-def0-1234-56789abcde-0" ).has_value() );
+}
+
+TEST_CASE( "uuid, try_parse with leading misplaced hyphens, returns nullopt", "[uuid]" )
+{
+	CONSTEVAL_CHECK_FALSE( mclo::uuid::try_parse( "--345678-9abc-def0-1234-56789abcdef0" ).has_value() );
+}
+
+TEMPLATE_TEST_CASE(
+	"uuid, generate with various URBG engines, sets version 4 and RFC 4122 variant",
+	"[uuid]",
+	std::mt19937,
+	mclo::xoshiro256plusplus,
+	std::minstd_rand
+)
+{
+	TestType generator( 42 );
+
+	const mclo::uuid id = mclo::uuid::generate( generator );
+
+	CHECK( ( std::to_integer<unsigned>( id.bytes[ 6 ] ) >> 4 ) == 0x4 );
+	CHECK( ( std::to_integer<unsigned>( id.bytes[ 8 ] ) >> 6 ) == 0b10 );
+}
+
+TEST_CASE( "different uuids, std::hash, produce distinct hashes", "[uuid]" )
+{
+	constexpr mclo::uuid a( "00000000-0000-0000-0000-000000000001" );
+	constexpr mclo::uuid b( "00000000-0000-0000-0000-000000000002" );
+
+	CHECK( std::hash<mclo::uuid>{}( a ) != std::hash<mclo::uuid>{}( b ) );
+	CHECK( std::hash<mclo::uuid>{}( a ) == std::hash<mclo::uuid>{}( a ) );
 }

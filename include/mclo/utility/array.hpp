@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -53,7 +55,7 @@ namespace mclo
 		const std::array<T, size>&... arrays
 	) noexcept( std::is_nothrow_default_constructible_v<T> && std::is_nothrow_copy_assignable_v<T> )
 	{
-		using result_type = std::array<T, ( size + ... )>;
+		using result_type = std::array<T, ( std::size_t{ 0 } + ... + size )>;
 		if ( std::is_constant_evaluated() )
 		{
 			result_type result{};
@@ -85,6 +87,7 @@ namespace mclo
 	/// @param data The span whose elements are copied into the array.
 	/// @return A @c std::array<T, size> containing copies of the span's elements.
 	template <typename T, std::size_t size>
+		requires( size != mclo::dynamic_extent )
 	[[nodiscard]] constexpr std::array<T, size> to_array(
 		const mclo::span<const T, size> data
 	) noexcept( std::is_nothrow_copy_constructible_v<T> )

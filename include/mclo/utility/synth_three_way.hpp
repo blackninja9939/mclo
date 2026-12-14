@@ -79,5 +79,5 @@ namespace mclo
 	/// @tparam T The type of the left hand operand.
 	/// @tparam U The type of the right hand operand, defaulting to @p T.
 	template <typename T, typename U = T>
-	using synth_three_way_result = decltype( synth_three_way{}( std::declval<T&>(), std::declval<U&>() ) );
+	using synth_three_way_result = decltype( synth_three_way{}( std::declval<const T&>(), std::declval<const U&>() ) );
 }

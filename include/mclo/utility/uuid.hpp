@@ -1,18 +1,29 @@
 #pragma once
 
+#include "mclo/debug/assert.hpp"
+#include "mclo/string/hex_convert.hpp"
+#include "mclo/utility/constexpr_hash.hpp"
+
 #include <array>
 #include <bit>
+#include <compare>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <optional>
+#include <random>
 #include <string>
-
-#include <mclo/debug/assert.hpp>
-#include <mclo/string/hex_convert.hpp>
+#include <string_view>
 
 namespace mclo
 {
 	namespace detail
 	{
+		// Character start offset in the 36-char canonical representation for each of the 16 output bytes.
+		inline constexpr std::array<std::uint8_t, 16> uuid_hex_offsets{
+			0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34
+		};
+
 		constexpr std::optional<std::array<std::byte, 16>> try_parse_uuid_from_string(
 			const std::string_view str
 		) noexcept
@@ -27,23 +38,16 @@ namespace mclo
 			}
 
 			std::array<std::byte, 16> bytes{};
-			auto out = bytes.begin();
-
-			auto first = str.begin();
-			const auto last = str.end();
-			while ( first != last )
+			for ( std::size_t i = 0; i < 16; ++i )
 			{
-				const char c = *first++;
-				if ( c == '-' )
-				{
-					continue;
-				}
-				const char low = *first++;
-				if ( !is_hex( c ) || !is_hex( low ) )
+				const std::size_t pos = uuid_hex_offsets[ i ];
+				const char high = str[ pos ];
+				const char low = str[ pos + 1 ];
+				if ( !is_hex( high ) || !is_hex( low ) )
 				{
 					return std::nullopt;
 				}
-				*out++ = static_cast<std::byte>( ( from_hex( c ) << 4 ) | from_hex( low ) );
+				bytes[ i ] = static_cast<std::byte>( ( from_hex( high ) << 4 ) | from_hex( low ) );
 			}
 
 			return bytes;
@@ -106,34 +110,46 @@ namespace mclo
 			return uuid{ *result };
 		}
 
-		/// @brief Generates a random version 4 UUID using @c std::random_device.
-		/// @return A new UUID with version 4 and RFC 4122 variant bits set.
-		[[nodiscard]] static uuid generate();
-
 		/// @brief Generates a random version 4 UUID using a caller-provided random engine.
-		/// @tparam Generator A type satisfying the uniform random bit generator requirements.
+		/// @tparam Generator A type satisfying @c std::uniform_random_bit_generator.
 		/// @param generator The random engine to draw bits from.
 		/// @return A new UUID with version 4 and RFC 4122 variant bits set.
-		template <typename Generator>
+		template <std::uniform_random_bit_generator Generator>
 		[[nodiscard]] static uuid generate( Generator& generator )
 		{
-			std::array<unsigned int, 4> bytes;
-			for ( auto& byte : bytes )
-			{
-				byte = generator();
-			}
+			std::uniform_int_distribution<std::uint64_t> distribution;
+			const std::array<std::uint64_t, 2> words{ distribution( generator ), distribution( generator ) };
 
-			uuid new_uuid{ std::bit_cast<std::array<std::byte, 16>>( bytes ) };
+			uuid new_uuid{ std::bit_cast<std::array<std::byte, 16>>( words ) };
 			// Set the version to 4 aka random UUID
 			new_uuid.bytes[ 6 ] = ( new_uuid.bytes[ 6 ] & std::byte{ 0x0F } ) | std::byte{ 0x40 };
 			// Set the variant to RFC 4122
 			new_uuid.bytes[ 8 ] = ( new_uuid.bytes[ 8 ] & std::byte{ 0x3F } ) | std::byte{ 0x80 };
 			return new_uuid;
 		}
+
+		/// @brief Generates a random version 4 UUID using @c std::random_device.
+		/// @return A new UUID with version 4 and RFC 4122 variant bits set.
+		[[nodiscard]] static uuid generate()
+		{
+			std::random_device rd;
+			return generate( rd );
+		}
 	};
 
-	/// @brief Formats a UUID as its string representation for use with fmtlib/std::format.
+	/// @brief Formats a UUID as its string representation for use with @c {fmt}.
 	/// @param u The UUID to format.
 	/// @return The string representation of @p u.
-	std::string format_as( const uuid& u );
+	[[nodiscard]] std::string format_as( const uuid& u );
 }
+
+template <>
+struct std::hash<mclo::uuid>
+{
+	[[nodiscard]] std::size_t operator()( const mclo::uuid& value ) const noexcept
+	{
+		return mclo::constexpr_hash( value.bytes.data(), value.bytes.size(), 0, []( const std::byte b ) noexcept {
+			return std::to_integer<std::size_t>( b );
+		} );
+	}
+};

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <concepts>
 #include <exception>
+#include <type_traits>
 #include <utility>
 
 namespace mclo
@@ -10,24 +12,24 @@ namespace mclo
 	/// normally or via an exception. The guard is non-moveable and non-copyable so destruction is
 	/// guaranteed to happen exactly once with no branching overhead.
 	/// @tparam F The callable type to invoke on destruction.
-	/// @warning @p F must be nothrow move or copy constructible and nothrow invocable with no arguments.
-	/// Violating these requirements is undefined behaviour.
+	/// @warning @p F must be nothrow invocable with no arguments; throwing from the destructor terminates the process.
 	/// @see scope_fail
 	/// @see scope_success
 	template <typename F>
-	class scope_exit
+		requires std::invocable<F&>
+	class [[nodiscard]] scope_exit
 	{
 	public:
 		/// @brief Construct from an rvalue callable.
 		/// @param func The callable to invoke on destruction. Moved into the guard.
-		constexpr explicit scope_exit( F&& func ) noexcept
+		constexpr explicit scope_exit( F&& func ) noexcept( std::is_nothrow_move_constructible_v<F> )
 			: m_func( std::move( func ) )
 		{
 		}
 
 		/// @brief Construct from an lvalue callable.
 		/// @param func The callable to invoke on destruction. Copied into the guard.
-		constexpr explicit scope_exit( const F& func ) noexcept
+		constexpr explicit scope_exit( const F& func ) noexcept( std::is_nothrow_copy_constructible_v<F> )
 			: m_func( func )
 		{
 		}
@@ -54,24 +56,24 @@ namespace mclo
 	/// destruction. The callable is invoked only if the count has increased, indicating that the scope
 	/// was exited by an exception being thrown. This correctly handles nested exception contexts.
 	/// @tparam F The callable type to invoke on exception exit.
-	/// @warning @p F must be nothrow move or copy constructible and nothrow invocable with no arguments.
-	/// Violating these requirements is undefined behaviour.
+	/// @warning @p F must be nothrow invocable with no arguments; throwing from the destructor terminates the process.
 	/// @see scope_exit
 	/// @see scope_success
 	template <typename F>
-	class scope_fail
+		requires std::invocable<F&>
+	class [[nodiscard]] scope_fail
 	{
 	public:
 		/// @brief Construct from an rvalue callable.
 		/// @param func The callable to invoke if the scope exits via an exception. Moved into the guard.
-		explicit scope_fail( F&& func ) noexcept
+		explicit scope_fail( F&& func ) noexcept( std::is_nothrow_move_constructible_v<F> )
 			: m_func( std::move( func ) )
 		{
 		}
 
 		/// @brief Construct from an lvalue callable.
 		/// @param func The callable to invoke if the scope exits via an exception. Copied into the guard.
-		explicit scope_fail( const F& func ) noexcept
+		explicit scope_fail( const F& func ) noexcept( std::is_nothrow_copy_constructible_v<F> )
 			: m_func( func )
 		{
 		}
@@ -102,24 +104,25 @@ namespace mclo
 	/// destruction. The callable is invoked only if the count has not increased, indicating that the
 	/// scope was exited without an exception being thrown.
 	/// @tparam F The callable type to invoke on normal exit.
-	/// @warning @p F must be nothrow move or copy constructible and nothrow invocable with no arguments.
-	/// Violating these requirements is undefined behaviour.
+	/// @warning @p F must be nothrow invocable with no arguments if you do not want exceptions to escape the
+	/// destructor.
 	/// @see scope_exit
 	/// @see scope_fail
 	template <typename F>
-	class scope_success
+		requires std::invocable<F&>
+	class [[nodiscard]] scope_success
 	{
 	public:
 		/// @brief Construct from an rvalue callable.
 		/// @param func The callable to invoke if the scope exits normally. Moved into the guard.
-		explicit scope_success( F&& func ) noexcept
+		explicit scope_success( F&& func ) noexcept( std::is_nothrow_move_constructible_v<F> )
 			: m_func( std::move( func ) )
 		{
 		}
 
 		/// @brief Construct from an lvalue callable.
 		/// @param func The callable to invoke if the scope exits normally. Copied into the guard.
-		explicit scope_success( const F& func ) noexcept
+		explicit scope_success( const F& func ) noexcept( std::is_nothrow_copy_constructible_v<F> )
 			: m_func( func )
 		{
 		}
@@ -129,7 +132,7 @@ namespace mclo
 		scope_success( scope_success&& ) = delete;
 		scope_success& operator=( scope_success&& ) = delete;
 
-		~scope_success() noexcept
+		~scope_success() noexcept( std::is_nothrow_invocable_v<F&> )
 		{
 			if ( std::uncaught_exceptions() <= m_uncaught_exceptions )
 			{

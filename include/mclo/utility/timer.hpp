@@ -13,6 +13,8 @@ namespace mclo
 	template <typename Clock = std::chrono::steady_clock, typename Duration = typename Clock::duration>
 	class timer
 	{
+		static_assert( std::chrono::is_clock_v<Clock>, "Clock must satisfy std::chrono::is_clock" );
+
 		using time_point = typename Clock::time_point;
 
 	public:
@@ -24,7 +26,7 @@ namespace mclo
 
 		/// @brief Returns the time elapsed since the reference point without modifying it.
 		/// @return The duration since the timer was last reset or constructed.
-		duration elapsed() const noexcept
+		[[nodiscard]] duration elapsed() const noexcept( noexcept( clock::now() ) )
 		{
 			const time_point now = clock::now();
 			return std::chrono::duration_cast<duration>( now - m_point );
@@ -32,7 +34,7 @@ namespace mclo
 
 		/// @brief Returns the time elapsed since the reference point and resets it to now.
 		/// @return The duration since the timer was last reset, ticked, or constructed.
-		duration tick() noexcept
+		[[nodiscard]] duration tick() noexcept( noexcept( clock::now() ) )
 		{
 			const time_point now = clock::now();
 			const duration delta = std::chrono::duration_cast<duration>( now - m_point );
@@ -41,7 +43,7 @@ namespace mclo
 		}
 
 		/// @brief Resets the reference point to the current time.
-		void reset() noexcept
+		void reset() noexcept( noexcept( clock::now() ) )
 		{
 			m_point = clock::now();
 		}

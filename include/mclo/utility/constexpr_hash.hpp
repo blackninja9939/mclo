@@ -1,10 +1,13 @@
 #pragma once
 
+#include "mclo/platform/arch_detection.hpp"
+#include "mclo/platform/compiler_detection.hpp"
 #include "mclo/platform/cpp_feature_compat.hpp"
 
 #include <concepts>
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -19,9 +22,11 @@ namespace mclo
 		struct identity
 		{
 			template <typename T>
-			[[nodiscard]] [[msvc::intrinsic]] MCLO_STATIC_CALL_OPERATOR constexpr T&& operator()(
-				T&& value
-			) MCLO_CONST_CALL_OPERATOR noexcept
+			[[nodiscard]]
+#ifdef MCLO_COMPILER_MSVC
+			[[msvc::intrinsic]]
+#endif
+			MCLO_STATIC_CALL_OPERATOR constexpr T&& operator()( T&& value ) MCLO_CONST_CALL_OPERATOR noexcept
 			{
 				return std::forward<T>( value );
 			}
@@ -29,8 +34,13 @@ namespace mclo
 			using is_transparent = int;
 		};
 
+#if defined( MCLO_ARCH_64BIT )
 		inline constexpr std::size_t fnva1_offset_basis = 14695981039346656037ull;
 		inline constexpr std::size_t fnva1_prime = 1099511628211ull;
+#else
+		inline constexpr std::size_t fnva1_offset_basis = 2166136261u;
+		inline constexpr std::size_t fnva1_prime = 16777619u;
+#endif
 	}
 
 	/// @brief Computes a hash over an array at compile time.
@@ -47,13 +57,13 @@ namespace mclo
 	template <typename T, detail::constexpr_hash_transform<T> Transform = detail::identity>
 	[[nodiscard]] constexpr std::size_t constexpr_hash(
 		const T* data, const std::size_t size, const std::size_t salt = 0, Transform transform = {}
-	) noexcept
+	) noexcept( std::is_nothrow_invocable_v<const Transform&, const T&> )
 	{
 		// Implemented as constexpr safe simple fnv-1a hash
 		std::size_t hash = detail::fnva1_offset_basis;
 		for ( std::size_t index = 0; index < size; ++index )
 		{
-			hash ^= transform( data[ index ] );
+			hash ^= static_cast<std::size_t>( transform( data[ index ] ) );
 			hash *= detail::fnva1_prime;
 		}
 		hash ^= salt;

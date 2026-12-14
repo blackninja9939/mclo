@@ -28,7 +28,9 @@ namespace mclo
 
 #include "mclo/concepts/specialization_of.hpp"
 #include "mclo/debug/assert.hpp"
+#include "mclo/utility/detail/nontrivial_dummy_type.hpp"
 
+#include <concepts>
 #include <exception>
 #include <functional>
 #include <initializer_list>
@@ -122,11 +124,12 @@ namespace mclo
 		}
 
 	protected:
-		bad_expected_access() = default;
-		bad_expected_access( const bad_expected_access& ) = default;
-		bad_expected_access( bad_expected_access&& ) = default;
-		bad_expected_access& operator=( const bad_expected_access& ) = default;
-		bad_expected_access& operator=( bad_expected_access&& ) = default;
+		bad_expected_access() noexcept = default;
+		bad_expected_access( const bad_expected_access& ) noexcept = default;
+		bad_expected_access( bad_expected_access&& ) noexcept = default;
+		bad_expected_access& operator=( const bad_expected_access& ) noexcept = default;
+		bad_expected_access& operator=( bad_expected_access&& ) noexcept = default;
+		~bad_expected_access() = default;
 	};
 
 	/// @brief Exception thrown when the value or error of an @ref expected is accessed incorrectly, carrying the error.
@@ -184,11 +187,17 @@ namespace mclo
 	template <typename E>
 	class [[nodiscard]] unexpected
 	{
+		static_assert(
+			std::is_object_v<E> && !std::is_array_v<E> && !detail::is_unexpected_specialization<E>
+				&& !std::is_const_v<E> && !std::is_volatile_v<E>,
+			"E must be a non-array, non-cv-qualified object type that is not a specialization of unexpected"
+		);
+
 	public:
-		constexpr explicit unexpected( E error ) noexcept( std::is_nothrow_move_constructible_v<E> )
-			: m_error( std::move( error ) )
-		{
-		}
+		constexpr unexpected( const unexpected& ) = default;
+		constexpr unexpected( unexpected&& ) = default;
+		constexpr unexpected& operator=( const unexpected& ) = default;
+		constexpr unexpected& operator=( unexpected&& ) = default;
 
 		template <typename Err = E>
 			requires(
@@ -217,9 +226,6 @@ namespace mclo
 			: m_error( ilist, std::forward<Args>( args )... )
 		{
 		}
-
-		constexpr unexpected( const unexpected& other ) = default;
-		constexpr unexpected( unexpected&& other ) noexcept( std::is_nothrow_move_constructible_v<E> ) = default;
 
 		[[nodiscard]] constexpr const E& error() const& noexcept
 		{
@@ -254,20 +260,23 @@ namespace mclo
 			lhs.swap( rhs );
 		}
 
-		template <typename E2>
-		friend constexpr bool operator==( const unexpected& lhs, const unexpected<E2>& rhs ) noexcept(
-			noexcept( lhs.error() == rhs.error() )
-		)
-		{
-			return lhs.error() == rhs.error();
-		}
-
 	private:
 		E m_error;
 	};
 
 	template <typename E>
 	unexpected( E ) -> unexpected<E>;
+
+	template <typename E1, typename E2>
+		requires requires( const E1& lhs, const E2& rhs ) {
+			{ lhs == rhs } -> std::convertible_to<bool>;
+		}
+	[[nodiscard]] constexpr bool operator==( const unexpected<E1>& lhs, const unexpected<E2>& rhs ) noexcept(
+		noexcept( static_cast<bool>( lhs.error() == rhs.error() ) )
+	)
+	{
+		return static_cast<bool>( lhs.error() == rhs.error() );
+	}
 
 	/// @brief A type that holds either an expected value of type @p T or an unexpected error of type @p E.
 	/// @details A polyfill for C++23 @c std::expected, used when the standard library does not provide it. The
@@ -278,6 +287,20 @@ namespace mclo
 	template <typename T, typename E>
 	class [[nodiscard]] expected
 	{
+		static_assert(
+			!std::is_reference_v<T> && !std::is_function_v<T> && !std::is_array_v<T>
+				&& !std::is_same_v<std::remove_cv_t<T>, std::in_place_t>
+				&& !std::is_same_v<std::remove_cv_t<T>, unexpect_t>
+				&& !detail::is_unexpected_specialization<std::remove_cv_t<T>>,
+			"T must be a valid expected value type (non-reference, non-function, non-array, not in_place_t, "
+			"unexpect_t, or unexpected)"
+		);
+		static_assert(
+			std::is_object_v<E> && !std::is_array_v<E> && !detail::is_unexpected_specialization<E>
+				&& !std::is_const_v<E> && !std::is_volatile_v<E>,
+			"E must be a valid unexpected error type"
+		);
+
 	public:
 		using value_type = T;
 		using error_type = E;
@@ -287,7 +310,7 @@ namespace mclo
 		using rebind = expected<U, error_type>;
 
 		// Constructors
-		constexpr expected()
+		constexpr expected() noexcept( std::is_nothrow_default_constructible_v<T> )
 			requires std::is_default_constructible_v<T>
 			: m_value()
 			, m_has_value( true )
@@ -298,7 +321,9 @@ namespace mclo
 			requires( std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> )
 		= default;
 
-		constexpr expected( const expected& other )
+		constexpr expected(
+			const expected& other
+		) noexcept( std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<E> )
 			requires(
 				std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>
 				&& !( std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> )
@@ -340,12 +365,12 @@ namespace mclo
 
 		template <typename U, typename G>
 			requires(
-				std::is_constructible_v<T, const U&> && std::is_constructible_v<E, const G&>
+				!std::is_void_v<U> && std::is_constructible_v<T, const U&> && std::is_constructible_v<E, const G&>
 				&& converting_constructor_constraint<U, G>()
 			)
 		constexpr explicit( !std::is_convertible_v<const U&, T> || !std::is_convertible_v<const G&, E> ) expected(
 			const expected<U, G>& other
-		)
+		) noexcept( std::is_nothrow_constructible_v<T, const U&> && std::is_nothrow_constructible_v<E, const G&> )
 			: m_has_value( other.has_value() )
 		{
 			if ( m_has_value )
@@ -360,12 +385,12 @@ namespace mclo
 
 		template <typename U, typename G>
 			requires(
-				std::is_constructible_v<T, U> && std::is_constructible_v<E, G>
+				!std::is_void_v<U> && std::is_constructible_v<T, U> && std::is_constructible_v<E, G>
 				&& converting_constructor_constraint<U, G>()
 			)
 		constexpr explicit( !std::is_convertible_v<U, T> || !std::is_convertible_v<G, E> ) expected(
 			expected<U, G>&& other
-		)
+		) noexcept( std::is_nothrow_constructible_v<T, U> && std::is_nothrow_constructible_v<E, G> )
 			: m_has_value( other.has_value() )
 		{
 			if ( m_has_value )
@@ -565,7 +590,9 @@ namespace mclo
 				&& ( std::is_nothrow_constructible_v<E, const G&> || std::is_nothrow_move_constructible_v<T>
 					 || std::is_nothrow_move_constructible_v<E> )
 			)
-		constexpr expected& operator=( const unexpected<G>& e )
+		constexpr expected& operator=(
+			const unexpected<G>& e
+		) noexcept( std::is_nothrow_constructible_v<E, const G&> && std::is_nothrow_assignable_v<E&, const G&> )
 		{
 			if ( m_has_value )
 			{
@@ -585,7 +612,9 @@ namespace mclo
 				&& ( std::is_nothrow_constructible_v<E, G> || std::is_nothrow_move_constructible_v<T>
 					 || std::is_nothrow_move_constructible_v<E> )
 			)
-		constexpr expected& operator=( unexpected<G>&& e )
+		constexpr expected& operator=(
+			unexpected<G>&& e
+		) noexcept( std::is_nothrow_constructible_v<E, G> && std::is_nothrow_assignable_v<E&, G> )
 		{
 			if ( m_has_value )
 			{
@@ -606,7 +635,7 @@ namespace mclo
 			return std::addressof( m_value );
 		}
 
-		[[nodiscard]] [[nodiscard]] constexpr T* operator->() noexcept
+		[[nodiscard]] constexpr T* operator->() noexcept
 		{
 			MCLO_DEBUG_ASSERT( has_value(), "Attempted to access value of an expected that does not contain a value" );
 			return std::addressof( m_value );
@@ -641,7 +670,7 @@ namespace mclo
 			return m_has_value;
 		}
 
-		[[nodiscard]] explicit operator bool() const noexcept
+		[[nodiscard]] constexpr explicit operator bool() const noexcept
 		{
 			return has_value();
 		}
@@ -677,7 +706,7 @@ namespace mclo
 		{
 			if ( !has_value() )
 			{
-				throw_bad_expected_move();
+				throw_bad_expected_const_move();
 			}
 			return std::move( m_value );
 		}
@@ -707,7 +736,7 @@ namespace mclo
 		}
 
 		template <typename U = std::remove_cv_t<T>>
-		constexpr T value_or(
+		[[nodiscard]] constexpr T value_or(
 			U&& default_value
 		) const& noexcept( std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_convertible_v<U, T> )
 		{
@@ -726,7 +755,7 @@ namespace mclo
 		}
 
 		template <typename U = std::remove_cv_t<T>>
-		constexpr T value_or(
+		[[nodiscard]] constexpr T value_or(
 			U&& default_value
 		) && noexcept( std::is_nothrow_move_constructible_v<T> && std::is_nothrow_convertible_v<U, T> )
 		{
@@ -745,7 +774,7 @@ namespace mclo
 		}
 
 		template <typename G = E>
-		constexpr G error_or(
+		[[nodiscard]] constexpr E error_or(
 			G&& default_value
 		) const& noexcept( std::is_nothrow_copy_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
 		{
@@ -755,7 +784,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return std::forward<G>( default_value );
+				return static_cast<E>( std::forward<G>( default_value ) );
 			}
 			else
 			{
@@ -764,7 +793,7 @@ namespace mclo
 		}
 
 		template <typename G = E>
-		constexpr G error_or(
+		[[nodiscard]] constexpr E error_or(
 			G&& default_value
 		) && noexcept( std::is_nothrow_move_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
 		{
@@ -774,7 +803,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return std::forward<G>( default_value );
+				return static_cast<E>( std::forward<G>( default_value ) );
 			}
 			else
 			{
@@ -896,26 +925,23 @@ namespace mclo
 		}
 
 		// Comparison
-		template <typename T2, typename E2>
-			requires( !std::is_void_v<T2> )
-		friend constexpr bool operator==( const expected& lhs, const expected<T2, E2>& rhs )
-		{
-			if ( lhs.has_value() != rhs.has_value() )
-			{
-				return false;
-			}
-			return lhs.has_value() ? static_cast<bool>( *lhs == *rhs )
-								   : static_cast<bool>( lhs.error() == rhs.error() );
-		}
-
 		template <typename E2>
-		friend constexpr bool operator==( const expected& lhs, const unexpected<E2>& unex )
+			requires requires( const E& e1, const E2& e2 ) {
+				{ e1 == e2 } -> std::convertible_to<bool>;
+			}
+		[[nodiscard]] friend constexpr bool operator==( const expected& lhs, const unexpected<E2>& unex )
 		{
 			return !lhs.has_value() && static_cast<bool>( lhs.error() == unex.error() );
 		}
 
 		template <typename T2>
-		friend constexpr bool operator==( const expected& lhs, const T2& val )
+			requires(
+				!detail::is_expected_specialization<T2> && !detail::is_unexpected_specialization<T2>
+				&& requires( const T& v1, const T2& v2 ) {
+					   { v1 == v2 } -> std::convertible_to<bool>;
+				   }
+			)
+		[[nodiscard]] friend constexpr bool operator==( const expected& lhs, const T2& val )
 		{
 			return lhs.has_value() && static_cast<bool>( *lhs == val );
 		}
@@ -1015,6 +1041,15 @@ namespace mclo
 			static_assert(
 				std::is_copy_constructible_v<E> || std::is_constructible_v<E, decltype( std::move( m_error ) )>,
 				"Error type must be copy constructible or move constructible to throw bad_expected_access"
+			);
+			throw bad_expected_access<std::decay_t<E>>( std::move( m_error ) );
+		}
+
+		[[noreturn]] void throw_bad_expected_const_move() const
+		{
+			static_assert(
+				std::is_constructible_v<E, decltype( std::move( m_error ) )>,
+				"Error type must be constructible from const E&& to throw bad_expected_access"
 			);
 			throw bad_expected_access<std::decay_t<E>>( std::move( m_error ) );
 		}
@@ -1171,6 +1206,12 @@ namespace mclo
 		requires std::is_void_v<T>
 	class [[nodiscard]] expected<T, E>
 	{
+		static_assert(
+			std::is_object_v<E> && !std::is_array_v<E> && !detail::is_unexpected_specialization<E>
+				&& !std::is_const_v<E> && !std::is_volatile_v<E>,
+			"E must be a valid unexpected error type"
+		);
+
 	public:
 		using value_type = T;
 		using error_type = E;
@@ -1181,7 +1222,8 @@ namespace mclo
 
 		// Constructors
 		constexpr expected() noexcept
-			: m_has_value( true )
+			: m_dummy{}
+			, m_has_value( true )
 		{
 		}
 
@@ -1189,9 +1231,10 @@ namespace mclo
 			requires std::is_trivially_copy_constructible_v<E>
 		= default;
 
-		constexpr expected( const expected& other )
+		constexpr expected( const expected& other ) noexcept( std::is_nothrow_copy_constructible_v<E> )
 			requires( std::is_copy_constructible_v<E> && !std::is_trivially_copy_constructible_v<E> )
-			: m_has_value( other.m_has_value )
+			: m_dummy{}
+			, m_has_value( other.m_has_value )
 		{
 			if ( !m_has_value )
 			{
@@ -1205,7 +1248,8 @@ namespace mclo
 
 		constexpr expected( expected&& other ) noexcept( std::is_nothrow_move_constructible_v<E> )
 			requires( std::is_move_constructible_v<E> && !std::is_trivially_move_constructible_v<E> )
-			: m_has_value( other.m_has_value )
+			: m_dummy{}
+			, m_has_value( other.m_has_value )
 		{
 			if ( !m_has_value )
 			{
@@ -1214,11 +1258,13 @@ namespace mclo
 		}
 
 		template <typename U, typename G>
-			requires(
-				std::is_void_v<U> && std::is_constructible_v<E, const G&> && converting_constructor_constraint<U, G>()
-			)
-		constexpr explicit( !std::is_convertible_v<const G&, E> ) expected( const expected<U, G>& other )
-			: m_has_value( other.has_value() )
+			requires( std::is_void_v<U> && std::is_constructible_v<E, const G&>
+					  && converting_constructor_constraint<U, G>() )
+		constexpr explicit( !std::is_convertible_v<const G&, E> ) expected(
+			const expected<U, G>& other
+		) noexcept( std::is_nothrow_constructible_v<E, const G&> )
+			: m_dummy{}
+			, m_has_value( other.has_value() )
 		{
 			if ( !m_has_value )
 			{
@@ -1228,8 +1274,11 @@ namespace mclo
 
 		template <typename U, typename G>
 			requires( std::is_void_v<U> && std::is_constructible_v<E, G> && converting_constructor_constraint<U, G>() )
-		constexpr explicit( !std::is_convertible_v<G, E> ) expected( expected<U, G>&& other )
-			: m_has_value( other.has_value() )
+		constexpr explicit( !std::is_convertible_v<G, E> ) expected(
+			expected<U, G>&& other
+		) noexcept( std::is_nothrow_constructible_v<E, G> )
+			: m_dummy{}
+			, m_has_value( other.has_value() )
 		{
 			if ( !m_has_value )
 			{
@@ -1258,7 +1307,8 @@ namespace mclo
 		}
 
 		constexpr explicit expected( std::in_place_t ) noexcept
-			: m_has_value( true )
+			: m_dummy{}
+			, m_has_value( true )
 		{
 		}
 
@@ -1317,6 +1367,7 @@ namespace mclo
 			else if ( other.m_has_value )
 			{
 				std::destroy_at( std::addressof( m_error ) );
+				std::construct_at( std::addressof( m_dummy ) );
 				m_has_value = true;
 			}
 			else
@@ -1349,6 +1400,7 @@ namespace mclo
 			else if ( other.m_has_value )
 			{
 				std::destroy_at( std::addressof( m_error ) );
+				std::construct_at( std::addressof( m_dummy ) );
 				m_has_value = true;
 			}
 			else
@@ -1360,7 +1412,9 @@ namespace mclo
 
 		template <typename G>
 			requires( std::is_constructible_v<E, const G&> && std::is_assignable_v<E&, const G&> )
-		constexpr expected& operator=( const unexpected<G>& e )
+		constexpr expected& operator=(
+			const unexpected<G>& e
+		) noexcept( std::is_nothrow_constructible_v<E, const G&> && std::is_nothrow_assignable_v<E&, const G&> )
 		{
 			if ( m_has_value )
 			{
@@ -1376,7 +1430,9 @@ namespace mclo
 
 		template <typename G>
 			requires( std::is_constructible_v<E, G> && std::is_assignable_v<E&, G> )
-		constexpr expected& operator=( unexpected<G>&& e )
+		constexpr expected& operator=(
+			unexpected<G>&& e
+		) noexcept( std::is_nothrow_constructible_v<E, G> && std::is_nothrow_assignable_v<E&, G> )
 		{
 			if ( m_has_value )
 			{
@@ -1401,12 +1457,12 @@ namespace mclo
 			return m_has_value;
 		}
 
-		[[nodiscard]] explicit operator bool() const noexcept
+		[[nodiscard]] constexpr explicit operator bool() const noexcept
 		{
 			return has_value();
 		}
 
-		[[nodiscard]] constexpr void value() const&
+		constexpr void value() const&
 		{
 			if ( !has_value() )
 			{
@@ -1414,7 +1470,7 @@ namespace mclo
 			}
 		}
 
-		[[nodiscard]] constexpr void value() &&
+		constexpr void value() &&
 		{
 			if ( !has_value() )
 			{
@@ -1447,7 +1503,7 @@ namespace mclo
 		}
 
 		template <typename G = E>
-		constexpr G error_or(
+		[[nodiscard]] constexpr E error_or(
 			G&& default_value
 		) const& noexcept( std::is_nothrow_copy_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
 		{
@@ -1457,7 +1513,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return std::forward<G>( default_value );
+				return static_cast<E>( std::forward<G>( default_value ) );
 			}
 			else
 			{
@@ -1466,7 +1522,7 @@ namespace mclo
 		}
 
 		template <typename G = E>
-		constexpr G error_or(
+		[[nodiscard]] constexpr E error_or(
 			G&& default_value
 		) && noexcept( std::is_nothrow_move_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
 		{
@@ -1476,7 +1532,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return std::forward<G>( default_value );
+				return static_cast<E>( std::forward<G>( default_value ) );
 			}
 			else
 			{
@@ -1590,19 +1646,11 @@ namespace mclo
 		}
 
 		// Comparison
-		template <typename T2, typename E2>
-			requires std::is_void_v<T2>
-		friend constexpr bool operator==( const expected& lhs, const expected<T2, E2>& rhs )
-		{
-			if ( lhs.has_value() != rhs.has_value() )
-			{
-				return false;
-			}
-			return lhs.has_value() || static_cast<bool>( lhs.error() == rhs.error() );
-		}
-
 		template <typename E2>
-		friend constexpr bool operator==( const expected& lhs, const unexpected<E2>& unex )
+			requires requires( const E& e1, const E2& e2 ) {
+				{ e1 == e2 } -> std::convertible_to<bool>;
+			}
+		[[nodiscard]] friend constexpr bool operator==( const expected& lhs, const unexpected<E2>& unex )
 		{
 			return !lhs.has_value() && static_cast<bool>( lhs.error() == unex.error() );
 		}
@@ -1626,6 +1674,7 @@ namespace mclo
 			{
 				std::construct_at( std::addressof( m_error ), std::move( other.m_error ) );
 				std::destroy_at( std::addressof( other.m_error ) );
+				std::construct_at( std::addressof( other.m_dummy ) );
 				m_has_value = false;
 				other.m_has_value = true;
 			}
@@ -1649,6 +1698,7 @@ namespace mclo
 				{
 					std::destroy_at( std::addressof( m_error ) );
 				}
+				std::construct_at( std::addressof( m_dummy ) );
 				m_has_value = true;
 			}
 		}
@@ -1763,11 +1813,45 @@ namespace mclo
 
 		union
 		{
+			detail::nontrivial_dummy_type m_dummy;
 			E m_error;
 		};
 
 		bool m_has_value = false;
 	};
+
+	template <typename T1, typename E1, typename T2, typename E2>
+		requires(
+			!std::is_void_v<T1> && !std::is_void_v<T2>
+			&& requires( const T1& v1, const T2& v2, const E1& e1, const E2& e2 ) {
+				   { v1 == v2 } -> std::convertible_to<bool>;
+				   { e1 == e2 } -> std::convertible_to<bool>;
+			   }
+		)
+	[[nodiscard]] constexpr bool operator==( const expected<T1, E1>& lhs, const expected<T2, E2>& rhs )
+	{
+		if ( lhs.has_value() != rhs.has_value() )
+		{
+			return false;
+		}
+		return lhs.has_value() ? static_cast<bool>( *lhs == *rhs ) : static_cast<bool>( lhs.error() == rhs.error() );
+	}
+
+	template <typename T1, typename E1, typename T2, typename E2>
+		requires(
+			std::is_void_v<T1> && std::is_void_v<T2>
+			&& requires( const E1& e1, const E2& e2 ) {
+				   { e1 == e2 } -> std::convertible_to<bool>;
+			   }
+		)
+	[[nodiscard]] constexpr bool operator==( const expected<T1, E1>& lhs, const expected<T2, E2>& rhs )
+	{
+		if ( lhs.has_value() != rhs.has_value() )
+		{
+			return false;
+		}
+		return lhs.has_value() || static_cast<bool>( lhs.error() == rhs.error() );
+	}
 }
 
 #endif

@@ -1,7 +1,11 @@
 #pragma once
 
-#include "expected.hpp"
 #include "mclo/preprocessor/concat.hpp"
+#include "mclo/utility/expected.hpp"
+
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -17,77 +21,87 @@ namespace mclo
 	template <typename T>
 	struct try_traits<std::optional<T>>
 	{
-		static constexpr bool has_value( const std::optional<T>& value ) noexcept
+		[[nodiscard]] static constexpr bool has_value( const std::optional<T>& value ) noexcept
 		{
 			return value.has_value();
-		};
+		}
 
 		template <typename U>
-		static constexpr auto&& value( U&& value ) noexcept
+		[[nodiscard]] static constexpr auto&& value( U&& value ) noexcept
 		{
 			return *std::forward<U>( value );
-		};
+		}
 
 		template <typename U>
-		static constexpr std::nullopt_t error( U&& ) noexcept
+		[[nodiscard]] static constexpr std::nullopt_t error( U&& ) noexcept
 		{
 			return std::nullopt;
-		};
+		}
 	};
 
 	/// @brief @ref try_traits specialisation for @ref mclo::expected, returning an @c unexpected on failure.
 	template <typename T, typename E>
 	struct try_traits<expected<T, E>>
 	{
-		static constexpr bool has_value( const expected<T, E>& value ) noexcept
+		[[nodiscard]] static constexpr bool has_value( const expected<T, E>& value ) noexcept
 		{
 			return value.has_value();
-		};
+		}
 
 		template <typename U>
-		static constexpr auto&& value( U&& value ) noexcept
+		[[nodiscard]] static constexpr auto&& value( U&& value ) noexcept
 		{
 			return *std::forward<U>( value );
-		};
+		}
 
 		template <typename U>
-		static constexpr auto error( U&& value ) noexcept
+		[[nodiscard]] static constexpr auto error( U&& value ) noexcept( noexcept( mclo::unexpected<E>{
+			std::forward<U>( value ).error()
+		} ) )
 		{
 			return mclo::unexpected<E>{ std::forward<U>( value ).error() };
-		};
+		}
 	};
 
 	/// @brief @ref try_traits specialisation for @c expected<void, E>, which carries no success value.
 	template <typename E>
 	struct try_traits<expected<void, E>>
 	{
-		static constexpr bool has_value( const expected<void, E>& value ) noexcept
+		[[nodiscard]] static constexpr bool has_value( const expected<void, E>& value ) noexcept
 		{
 			return value.has_value();
-		};
+		}
 
 		template <typename U>
-		static constexpr void value( U&& ) noexcept {};
+		static constexpr void value( U&& ) noexcept
+		{
+		}
 
 		template <typename U>
-		static constexpr auto error( U&& value ) noexcept
+		[[nodiscard]] static constexpr auto error( U&& value ) noexcept( noexcept( mclo::unexpected<E>{
+			std::forward<U>( value ).error()
+		} ) )
 		{
 			return mclo::unexpected<E>{ std::forward<U>( value ).error() };
-		};
+		}
 	};
 }
 
-#define MCLO_TRY_VARIABLE_NAME MCLO_CONCAT( mclo_try_variable_, __LINE__ )
-#define MCLO_TRY_VARIABLE_TYPE decltype( MCLO_TRY_VARIABLE_NAME )
-#define MCLO_TRY_VARIABLE_TRAITS mclo::try_traits<std::remove_cvref_t<MCLO_TRY_VARIABLE_TYPE>>
+#define MCLO_DETAIL_TRY_VARIABLE_NAME MCLO_CONCAT( mclo_try_variable_, __LINE__ )
+#define MCLO_DETAIL_TRY_VARIABLE_TYPE decltype( MCLO_DETAIL_TRY_VARIABLE_NAME )
+#define MCLO_DETAIL_TRY_VARIABLE_TRAITS mclo::try_traits<std::remove_cvref_t<MCLO_DETAIL_TRY_VARIABLE_TYPE>>
 
-#define MCLO_TRY_INTERNAL( DECLARATION, ... )                                                                          \
-	auto&& MCLO_TRY_VARIABLE_NAME = __VA_ARGS__;                                                                       \
-	if ( !MCLO_TRY_VARIABLE_TRAITS::has_value( MCLO_TRY_VARIABLE_NAME ) )                                              \
+#define MCLO_DETAIL_TRY_INTERNAL( DECLARATION, ... )                                                                   \
+	auto&& MCLO_DETAIL_TRY_VARIABLE_NAME = __VA_ARGS__;                                                                \
+	if ( !MCLO_DETAIL_TRY_VARIABLE_TRAITS::has_value( MCLO_DETAIL_TRY_VARIABLE_NAME ) )                                \
 	{                                                                                                                  \
-		return MCLO_TRY_VARIABLE_TRAITS::error( std::forward<MCLO_TRY_VARIABLE_TYPE>( MCLO_TRY_VARIABLE_NAME ) );      \
+		return MCLO_DETAIL_TRY_VARIABLE_TRAITS::error(                                                                 \
+			std::forward<MCLO_DETAIL_TRY_VARIABLE_TYPE>( MCLO_DETAIL_TRY_VARIABLE_NAME )                               \
+		);                                                                                                             \
 	}                                                                                                                  \
-	DECLARATION MCLO_TRY_VARIABLE_TRAITS::value( std::forward<MCLO_TRY_VARIABLE_TYPE>( MCLO_TRY_VARIABLE_NAME ) )
+	DECLARATION MCLO_DETAIL_TRY_VARIABLE_TRAITS::value(                                                                \
+		std::forward<MCLO_DETAIL_TRY_VARIABLE_TYPE>( MCLO_DETAIL_TRY_VARIABLE_NAME )                                   \
+	)
 
 /// @brief Evaluates an expression and, on failure, returns its error from the enclosing function; on success binds
 /// the unwrapped value.
@@ -103,10 +117,15 @@ namespace mclo
 ///     return value * 2;
 /// }
 /// @endcode
-#define MCLO_TRY( DECLARATION, ... ) MCLO_TRY_INTERNAL( DECLARATION =, __VA_ARGS__ )
+#define MCLO_TRY( DECLARATION, ... ) MCLO_DETAIL_TRY_INTERNAL( DECLARATION =, __VA_ARGS__ )
 
 /// @brief Like @ref MCLO_TRY but discards the success value, only propagating failure.
 /// @details Use when the operation is performed for its side effects or carries no success value, such as
 /// @c expected<void, E>.
 /// @param ... The expression to evaluate and check for failure.
-#define MCLO_TRY_VOID( ... ) MCLO_TRY_INTERNAL( ( void ), __VA_ARGS__ )
+#define MCLO_TRY_VOID( ... )                                                                                           \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		MCLO_DETAIL_TRY_INTERNAL( ( void ), __VA_ARGS__ );                                                             \
+	}                                                                                                                  \
+	while ( false )

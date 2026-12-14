@@ -1,7 +1,5 @@
 #include "mclo/utility/uuid.hpp"
 
-#include <random>
-
 namespace mclo
 {
 	std::string uuid::to_string() const
@@ -22,12 +20,6 @@ namespace mclo
 		}
 
 		return { result, std::size( result ) };
-	}
-
-	uuid uuid::generate()
-	{
-		std::random_device rd;
-		return generate( rd );
 	}
 
 	std::string format_as( const uuid& u )

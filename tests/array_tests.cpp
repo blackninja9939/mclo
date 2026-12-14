@@ -32,3 +32,13 @@ TEST_CASE( "join_arrays", "[array]" )
 	constexpr std::array joined = mclo::join_arrays( first, second );
 	CONSTEVAL_CHECK( are_equal( joined, std::array{ 1, 2, 3, 4, 5, 5, 4, 3, 2, 1 } ) );
 }
+
+TEST_CASE( "to_array from fixed-extent span, copies elements at compile time and runtime", "[array]" )
+{
+	static constexpr std::array source{ 10, 20, 30 };
+	constexpr mclo::span<const int, 3> view( source );
+
+	constexpr auto copied = mclo::to_array( view );
+
+	STATIC_CHECK( are_equal( copied, source ) );
+}
