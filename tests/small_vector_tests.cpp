@@ -1186,3 +1186,88 @@ TEST_CASE(
 	CHECK( vec[ 3 ].value == 4 );
 	CHECK( move_assigns == 0 );
 }
+
+TEST_CASE(
+	"small_vector of non-assignable type, copy move range and initializer_list construct, compiles and preserves "
+	"values",
+	"[small_vector]"
+)
+{
+	struct non_assignable
+	{
+		const int value;
+		explicit non_assignable( const int v ) noexcept
+			: value( v )
+		{
+		}
+		non_assignable( const non_assignable& ) = default;
+		non_assignable( non_assignable&& ) noexcept = default;
+		non_assignable& operator=( const non_assignable& ) = delete;
+		non_assignable& operator=( non_assignable&& ) = delete;
+	};
+	static_assert( !std::is_copy_assignable_v<non_assignable> );
+	static_assert( !std::is_move_assignable_v<non_assignable> );
+
+	const std::array<non_assignable, 3> source{ non_assignable{ 1 }, non_assignable{ 2 }, non_assignable{ 3 } };
+
+	const mclo::small_vector<non_assignable, 2> from_range( source.begin(), source.end() );
+	REQUIRE( from_range.size() == 3 );
+	CHECK( from_range[ 0 ].value == 1 );
+	CHECK( from_range[ 2 ].value == 3 );
+
+	const mclo::small_vector<non_assignable, 4> from_init{ non_assignable{ 4 }, non_assignable{ 5 } };
+	const mclo::small_vector<non_assignable, 4> copied( from_init );
+	REQUIRE( copied.size() == 2 );
+	CHECK( copied[ 0 ].value == 4 );
+	CHECK( copied[ 1 ].value == 5 );
+
+	mclo::small_vector<non_assignable, 4> to_move{ non_assignable{ 7 }, non_assignable{ 8 } };
+	const mclo::small_vector<non_assignable, 4> moved( std::move( to_move ) );
+	REQUIRE( moved.size() == 2 );
+	CHECK( moved[ 0 ].value == 7 );
+	CHECK( moved[ 1 ].value == 8 );
+	CHECK( to_move.empty() );
+}
+
+TEST_CASE(
+	"small_vector shrunk to null via small_vector_base, move assign and swap, restores inline capacity without heap "
+	"allocation",
+	"[small_vector]"
+)
+{
+	mclo::small_vector<int, 4> vec{ 1, 2, 3, 4, 5, 6 };
+	vec.clear();
+	static_cast<mclo::small_vector_base<int>&>( vec ).shrink_to_fit();
+	REQUIRE( vec.capacity() == 0 );
+
+	SECTION( "move assign from inline vector restores inline storage" )
+	{
+		mclo::small_vector<int, 4> src{ 10, 20 };
+
+		vec = std::move( src );
+
+		CHECK( vec.capacity() == 4 );
+		CHECK_THAT( vec, RangeEquals( { 10, 20 } ) );
+	}
+
+	SECTION( "swap with inline vector restores inline storage on both" )
+	{
+		mclo::small_vector<int, 4> other{ 10, 20 };
+
+		vec.swap( other );
+
+		CHECK( vec.capacity() == 4 );
+		CHECK_THAT( vec, RangeEquals( { 10, 20 } ) );
+		CHECK( other.capacity() == 4 );
+		CHECK( other.empty() );
+	}
+
+	SECTION( "move construct from null-data vector restores inline storage" )
+	{
+		mclo::small_vector<int, 4> moved( std::move( vec ) );
+
+		CHECK( moved.capacity() == 4 );
+		CHECK( moved.empty() );
+		CHECK( vec.capacity() == 4 );
+	}
+}

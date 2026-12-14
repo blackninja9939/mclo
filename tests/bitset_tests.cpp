@@ -581,3 +581,49 @@ TEST_CASE( "dynamic_bitset mismatched sizes, bitwise &= |= ^=, trim and zero upp
 	CHECK( big.count() == 5 );
 	CHECK_FALSE( big.test( 8 ) );
 }
+
+static_assert( !std::is_convertible_v<std::vector<std::size_t>, mclo::dynamic_bitset<>> );
+static_assert( noexcept( std::declval<const mclo::bitset<16>&>() & std::declval<const mclo::bitset<16>&>() ) );
+static_assert(
+	!noexcept( std::declval<const mclo::dynamic_bitset<>&>() & std::declval<const mclo::dynamic_bitset<>&>() )
+);
+static_assert( !noexcept( std::declval<const mclo::dynamic_bitset<>&>() << std::size_t{ 1 } ) );
+
+TEST_CASE( "bitset and dynamic_bitset, construct from string literal, parses zero and one characters", "[bitset]" )
+{
+	const mclo::bitset<8> fixed_zeros( "00000000" );
+	CHECK( fixed_zeros.none() );
+	CHECK( fixed_zeros.count() == 0 );
+
+	const mclo::bitset<8> fixed_bits( "10100101" );
+	CHECK( fixed_bits.to_mask() == 0b10100101u );
+
+	const mclo::dynamic_bitset<> dyn_zeros( "0000" );
+	CHECK( dyn_zeros.size() == 4 );
+	CHECK( dyn_zeros.none() );
+
+	const mclo::dynamic_bitset<> dyn_bits( "1010" );
+	CHECK( dyn_bits.size() == 4 );
+	CHECK( dyn_bits.count() == 2 );
+	CHECK_FALSE( dyn_bits.test( 0 ) );
+	CHECK( dyn_bits.test( 1 ) );
+	CHECK_FALSE( dyn_bits.test( 2 ) );
+	CHECK( dyn_bits.test( 3 ) );
+}
+
+TEST_CASE(
+	"dynamic_bitset constructed from oversized underlying container, truncates extra words and trims bits", "[bitset]"
+)
+{
+	const std::vector<std::uint64_t> raw{ 0xFF, 0xFF, 0xFF };
+	const mclo::dynamic_bitset<std::uint64_t> bs( 5, raw );
+
+	CHECK( bs.size() == 5 );
+	CHECK( bs.underlying().size() == 1 );
+	CHECK( bs.count() == 5 );
+	CHECK( bs.all() );
+
+	std::vector<std::size_t> visited;
+	bs.for_each_set( [ & ]( const std::size_t idx ) { visited.push_back( idx ); } );
+	CHECK_THAT( visited, RangeEquals( std::vector<std::size_t>{ 0, 1, 2, 3, 4 } ) );
+}

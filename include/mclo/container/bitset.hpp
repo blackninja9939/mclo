@@ -42,7 +42,7 @@ namespace mclo
 
 		static constexpr std::size_t num_values = detail::num_values_for_bits<UnderlyingType>( Bits );
 
-		using base::base;
+		constexpr bitset() noexcept = default;
 
 		/// @brief Construct the bitset from a copy underlying container
 		/// @details The container will trim set bits outside of the maximum size
@@ -67,11 +67,20 @@ namespace mclo
 		}
 
 		/// @brief Construct from underlying_type, only enabled if Bits fits into one UnderlyingType
-		constexpr bitset( const underlying_type value )
+		constexpr bitset( const underlying_type value ) noexcept
 			requires( num_values == 1 )
 			: base( std::array{ value } )
 		{
 			derived_trim();
+		}
+
+		/// @brief Construct from a null-terminated character string of unset_char and set_char
+		template <detail::bitset_char_type CharT>
+		constexpr explicit bitset(
+			const CharT* str, const CharT unset_char = CharT( '0' ), const CharT set_char = CharT( '1' )
+		)
+		{
+			base::init_from_string( std::basic_string_view<CharT>( str ), unset_char, set_char );
 		}
 
 		/// @brief Construct from a string like type of unset_char and set_char
@@ -89,7 +98,7 @@ namespace mclo
 		/// @tparam Range Type of range to construct from
 		/// @param range Range to construct from
 		template <detail::bitset_convertible_range Range>
-		constexpr explicit bitset( Range&& range ) noexcept
+		constexpr explicit bitset( Range&& range )
 		{
 			base::init_from_range( std::forward<Range>( range ) );
 		}

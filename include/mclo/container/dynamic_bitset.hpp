@@ -21,12 +21,17 @@ namespace mclo
 		using base = detail::bitset_base<dynamic_bitset<UnderlyingType, UnderlyingContainer>, UnderlyingContainer>;
 		friend base;
 
+		static_assert(
+			std::is_same_v<UnderlyingType, typename UnderlyingContainer::value_type>,
+			"UnderlyingType must match the container's value_type"
+		);
+
 	public:
 		using underlying_container = typename base::underlying_container;
 		using underlying_type = typename base::underlying_type;
 		using size_type = typename base::size_type;
 
-		using base::base;
+		constexpr dynamic_bitset() noexcept( std::is_nothrow_default_constructible_v<underlying_container> ) = default;
 
 		/// @brief Construct the bitset from a copy underlying container
 		/// @details The container will trim set bits outside of the maximum size
@@ -43,6 +48,7 @@ namespace mclo
 				m_size <= base::m_container.size() * base::bits_per_value,
 				"Size greater than max bits per value in container"
 			);
+			base::m_container.resize( ceil_divide<size_type>( m_size, base::bits_per_value ) );
 			derived_trim();
 		}
 
@@ -61,6 +67,7 @@ namespace mclo
 				m_size <= base::m_container.size() * base::bits_per_value,
 				"Size greater than max bits per value in container"
 			);
+			base::m_container.resize( ceil_divide<size_type>( m_size, base::bits_per_value ) );
 			derived_trim();
 		}
 
@@ -69,6 +76,15 @@ namespace mclo
 		constexpr explicit dynamic_bitset( const size_type size )
 		{
 			resize( size );
+		}
+
+		/// @brief Construct from a null-terminated character string of unset_char and set_char
+		template <detail::bitset_char_type CharT>
+		constexpr explicit dynamic_bitset(
+			const CharT* str, const CharT unset_char = CharT( '0' ), const CharT set_char = CharT( '1' )
+		)
+			: dynamic_bitset( std::basic_string_view<CharT>( str ), unset_char, set_char )
+		{
 		}
 
 		/// @brief Construct from a string like type of unset_char and set_char

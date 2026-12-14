@@ -31,6 +31,15 @@ namespace mclo
 			return *this;
 		}
 
+		constexpr intrusive_forward_list_hook( intrusive_forward_list_hook&& ) noexcept
+		{
+		}
+
+		constexpr intrusive_forward_list_hook& operator=( intrusive_forward_list_hook&& ) noexcept
+		{
+			return *this;
+		}
+
 	private:
 		intrusive_forward_list_hook* m_next = nullptr;
 	};

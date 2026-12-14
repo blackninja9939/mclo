@@ -40,9 +40,10 @@ namespace mclo
 		std::size_t Size,
 		typename Hash = mph_hash<Key>,
 		typename KeyEquals = std::equal_to<Key>>
-	class mph_map : public detail::mph_base<Key, std::pair<const Key, Value>, Hash, KeyEquals, detail::pair_key, Size>
+	class mph_map
+		: public detail::mph_base<Key, std::pair<const Key, Value>, Hash, KeyEquals, detail::pair_key, Size, true>
 	{
-		using base = detail::mph_base<Key, std::pair<const Key, Value>, Hash, KeyEquals, detail::pair_key, Size>;
+		using base = detail::mph_base<Key, std::pair<const Key, Value>, Hash, KeyEquals, detail::pair_key, Size, true>;
 
 	public:
 		using mapped_type = Value;
@@ -96,8 +97,9 @@ namespace mclo
 			base::is_nothrow_lookup
 		)
 		{
-			const auto it = find( key );
-			MCLO_DEBUG_ASSERT( it != base::end(), "Key not found in mph_map" );
+			const std::size_t data_index = base::find_data_index( key );
+			const auto it = base::begin() + static_cast<typename base::difference_type>( data_index );
+			MCLO_DEBUG_ASSERT( base::equals( base::get_key( *it ), key ), "Key not found in mph_map" );
 			return it->second;
 		}
 
@@ -106,8 +108,9 @@ namespace mclo
 			base::is_nothrow_lookup
 		)
 		{
-			const auto it = find( key );
-			MCLO_DEBUG_ASSERT( it != base::end(), "Key not found in mph_map" );
+			const std::size_t data_index = base::find_data_index( key );
+			const auto it = base::begin() + static_cast<typename base::difference_type>( data_index );
+			MCLO_DEBUG_ASSERT( base::equals( base::get_key( *it ), key ), "Key not found in mph_map" );
 			return it->second;
 		}
 	};

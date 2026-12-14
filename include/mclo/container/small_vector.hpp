@@ -49,12 +49,6 @@ namespace mclo
 				return m_size == 0;
 			}
 
-			[[nodiscard]] size_type max_size() const noexcept
-			{
-				static constexpr size_type max_size_v = std::numeric_limits<size_type>::max();
-				return max_size_v;
-			}
-
 		protected:
 			std::byte* m_data = nullptr;
 			size_type m_size = 0;
@@ -181,8 +175,15 @@ namespace mclo
 
 		using base::capacity;
 		using base::empty;
-		using base::max_size;
 		using base::size;
+
+		[[nodiscard]] size_type max_size() const noexcept
+		{
+			static constexpr size_type max_size_v = static_cast<size_type>( std::min<std::size_t>(
+				std::numeric_limits<size_type>::max(), std::numeric_limits<std::size_t>::max() / sizeof( value_type )
+			) );
+			return max_size_v;
+		}
 
 		[[nodiscard]] reference operator[]( const size_type index ) noexcept
 		{
@@ -471,11 +472,7 @@ namespace mclo
 
 		iterator insert( const_iterator pos, std::initializer_list<value_type> init_list )
 		{
-			const size_type where_pos = static_cast<size_type>( std::distance( cbegin(), pos ) );
-			const std::size_t amount = init_list.size();
-			MCLO_DEBUG_ASSERT( amount <= max_size() - m_size, "New size would be greater than max_size" );
-			insert_sized( pos, init_list.begin(), static_cast<size_type>( amount ) );
-			return begin() + where_pos;
+			return insert( pos, init_list.begin(), init_list.end() );
 		}
 
 		void pop_back() noexcept
@@ -606,6 +603,72 @@ namespace mclo
 			this->m_data = get_first_element();
 			this->m_capacity = inline_capacity;
 			this->m_size = 0;
+		}
+
+		void restore_internal_if_null( const size_type inline_capacity ) noexcept
+		{
+			if ( !this->m_data )
+			{
+				reset_to_internal( inline_capacity );
+			}
+		}
+
+		template <std::input_iterator It>
+		void construct_from_range( It first, It last )
+		{
+			MCLO_DEBUG_ASSERT( m_size == 0, "construct_from_range requires an empty vector" );
+			if constexpr ( std::forward_iterator<It> )
+			{
+				const auto dist = std::distance( first, last );
+				if ( dist < 0 || static_cast<std::size_t>( dist ) > max_size() ) [[unlikely]]
+				{
+					throw std::length_error( "New size would be greater than max_size" );
+				}
+				const auto count = static_cast<size_type>( dist );
+				if ( count == 0 )
+				{
+					return;
+				}
+				if ( count > m_capacity )
+				{
+					const size_type new_capacity = calculate_new_capacity( count );
+					uninitialized_unique_ptr new_data = allocate_uninitialized( new_capacity );
+					std::uninitialized_copy_n( std::move( first ), count, new_data.get() );
+					set_data( new_data.release(), new_capacity, count );
+				}
+				else
+				{
+					std::uninitialized_copy_n( std::move( first ), count, begin() );
+					m_size = count;
+				}
+			}
+			else
+			{
+				for ( ; first != last; ++first )
+				{
+					emplace_back( *first );
+				}
+			}
+		}
+
+		void construct_move_from( small_vector_base&& other ) noexcept( std::is_nothrow_move_constructible_v<T> )
+		{
+			MCLO_DEBUG_ASSERT( m_size == 0, "construct_move_from requires an empty vector" );
+			if ( other.is_internal() )
+			{
+				MCLO_DEBUG_ASSERT( other.m_size <= m_capacity, "Inline capacity mismatch" );
+				std::uninitialized_move( other.begin(), other.end(), begin() );
+				m_size = other.m_size;
+				other.clear();
+			}
+			else
+			{
+				set_data(
+					std::exchange( other.m_data, nullptr ),
+					std::exchange( other.m_capacity, 0 ),
+					std::exchange( other.m_size, 0 )
+				);
+			}
 		}
 
 		void shrink_to_internal( const size_type inline_capacity )
@@ -1135,14 +1198,15 @@ namespace mclo
 		small_vector( const small_vector& other )
 			: small_vector()
 		{
-			base::operator=( other );
+			base::construct_from_range( other.begin(), other.end() );
 		}
 
 		small_vector( small_vector&& other ) noexcept( std::is_nothrow_move_constructible_v<T> )
 			: small_vector()
 		{
+			other.restore_internal_if_null( Capacity );
 			const bool was_heap = !other.is_internal();
-			base::operator=( std::move( other ) );
+			base::construct_move_from( std::move( other ) );
 			if ( was_heap )
 			{
 				other.reset_to_internal( Capacity );
@@ -1161,6 +1225,8 @@ namespace mclo
 		{
 			if ( this != &other )
 			{
+				base::restore_internal_if_null( Capacity );
+				other.restore_internal_if_null( Capacity );
 				const bool was_heap = !other.is_internal();
 				base::operator=( std::move( other ) );
 				if ( was_heap )
@@ -1187,13 +1253,13 @@ namespace mclo
 		small_vector( It first, It last )
 			: small_vector()
 		{
-			base::assign( first, last );
+			base::construct_from_range( std::move( first ), std::move( last ) );
 		}
 
 		small_vector( std::initializer_list<value_type> init_list )
 			: small_vector()
 		{
-			base::assign( init_list );
+			base::construct_from_range( init_list.begin(), init_list.end() );
 		}
 
 		void shrink_to_fit()
@@ -1214,6 +1280,8 @@ namespace mclo
 			{
 				return;
 			}
+			base::restore_internal_if_null( Capacity );
+			other.restore_internal_if_null( Capacity );
 			if ( base::is_internal() && !other.is_internal() )
 			{
 				base::swap_internal_with_external( other, Capacity );

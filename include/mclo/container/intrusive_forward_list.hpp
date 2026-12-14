@@ -222,11 +222,11 @@ namespace mclo
 			while ( first != last )
 			{
 				hook_type* const ref = std::addressof( *first );
-				++first;
+				ref->m_next = original_next;
 				ptr->m_next = ref;
 				ptr = ref;
+				++first;
 			}
-			ptr->m_next = original_next;
 			return iterator( ptr );
 		}
 
@@ -325,6 +325,7 @@ namespace mclo
 			{
 				return;
 			}
+			MCLO_DEBUG_ASSERT( first != end(), "Cannot splice after end of forward list" );
 
 			const_iterator after = first;
 			++after;
@@ -367,15 +368,21 @@ namespace mclo
 			requires requires( const_reference elem, const U& val ) {
 				{ elem == val } -> std::convertible_to<bool>;
 			}
-		constexpr size_type remove( const U& value )
+		constexpr size_type remove( const U& value ) noexcept(
+			noexcept( static_cast<bool>( std::declval<const_reference>() == value ) )
+		)
 		{
-			return remove_if( [ &value ]( const_reference object ) { return object == value; } );
+			return remove_if( [ &value ]( const_reference object ) noexcept(
+								  noexcept( static_cast<bool>( object == value ) )
+							  ) { return static_cast<bool>( object == value ); } );
 		}
 
 		/// @brief Removes all elements satisfying @p predicate.
 		/// @return Number of elements removed.
 		template <std::predicate<const_reference> UnaryPredicate>
-		constexpr size_type remove_if( UnaryPredicate predicate )
+		constexpr size_type remove_if(
+			UnaryPredicate predicate
+		) noexcept( std::is_nothrow_invocable_v<UnaryPredicate&, const_reference> )
 		{
 			size_type count = 0;
 			hook_type* before_head = &m_head;
@@ -423,7 +430,9 @@ namespace mclo
 
 		/// @brief Removes consecutive duplicate elements compared with @c operator==.
 		/// @return Number of elements removed.
-		constexpr size_type unique()
+		constexpr size_type unique() noexcept(
+			std::is_nothrow_invocable_v<std::equal_to<>&, const_reference, const_reference>
+		)
 		{
 			return unique( std::equal_to<>{} );
 		}
@@ -431,7 +440,9 @@ namespace mclo
 		/// @brief Removes consecutive duplicate elements for which @p predicate returns @c true.
 		/// @return Number of elements removed.
 		template <std::predicate<const_reference, const_reference> BinaryPredicate>
-		constexpr size_type unique( BinaryPredicate predicate )
+		constexpr size_type unique(
+			BinaryPredicate predicate
+		) noexcept( std::is_nothrow_invocable_v<BinaryPredicate&, const_reference, const_reference> )
 		{
 			hook_type* node = m_head.m_next;
 			size_type count = 0;
@@ -513,40 +524,27 @@ namespace mclo
 		template <std::strict_weak_order<const_reference, const_reference> Compare>
 		constexpr void merge( intrusive_forward_list& other, Compare comp )
 		{
-			if ( this == &other )
+			if ( this == &other || other.empty() )
 			{
 				return;
 			}
 
-			const const_iterator last( this->cend() );
-			const const_iterator other_last( other.cend() );
-
-			const_iterator bb( this->cbefore_begin() );
-			const_iterator bb_next;
-
-			while ( !other.empty() )
+			hook_type* prev = &m_head;
+			while ( prev->m_next != nullptr && other.m_head.m_next != nullptr )
 			{
-				const_iterator ibx_next( other.cbefore_begin() );
-				const_iterator ibx( ibx_next++ );
-				while ( ++( bb_next = bb ) != last && !std::invoke( comp, *ibx_next, *bb_next ) )
+				if ( std::invoke( comp, *cast( other.m_head.m_next ), *cast( prev->m_next ) ) )
 				{
-					bb = bb_next;
+					hook_type* const taken = other.m_head.m_next;
+					other.m_head.m_next = taken->m_next;
+					taken->m_next = prev->m_next;
+					prev->m_next = taken;
 				}
-				if ( bb_next == last )
-				{
-					// Now transfer the rest to the end of the container
-					this->splice_after( bb, other );
-					break;
-				}
-				else
-				{
-					do
-					{
-						ibx = ibx_next;
-					}
-					while ( ++( ibx_next = ibx ) != other_last && std::invoke( comp, *ibx_next, *bb_next ) );
-					this->splice_after( bb, other, other.before_begin(), ibx_next );
-				}
+				prev = prev->m_next;
+			}
+
+			if ( other.m_head.m_next != nullptr )
+			{
+				prev->m_next = std::exchange( other.m_head.m_next, nullptr );
 			}
 		}
 

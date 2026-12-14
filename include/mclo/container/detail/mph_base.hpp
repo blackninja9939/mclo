@@ -77,7 +77,8 @@ namespace mclo
 			{
 				return mph_hash<T>()( *value, salt );
 			}
-			return mph_hash<std::size_t>()( 0, salt );
+			// Affine salt mix prevents std::nullopt from colliding with any engaged value (e.g. 0) across all salts.
+			return mph_hash<std::size_t>()( 0, salt * static_cast<std::size_t>( 0x9e3779b9u ) + 1 );
 		}
 	};
 }
@@ -97,7 +98,14 @@ namespace mclo::detail
 	/// @tparam KeyEquals The key equality comparator.
 	/// @tparam GetKey A functor extracting the @p Key from a @p StoredValue.
 	/// @tparam Size The exact number of elements (must be > 0 and <= INT32_MAX).
-	template <typename Key, typename StoredValue, typename Hash, typename KeyEquals, typename GetKey, std::size_t Size>
+	template <
+		typename Key,
+		typename StoredValue,
+		typename Hash,
+		typename KeyEquals,
+		typename GetKey,
+		std::size_t Size,
+		bool MutableValues>
 	class MCLO_EMPTY_BASES mph_base : private Hash, private KeyEquals, private GetKey
 	{
 	private:
@@ -134,16 +142,24 @@ namespace mclo::detail
 			{
 			}
 
+			constexpr slot_storage( const slot_storage& ) noexcept
+				requires std::is_trivially_copy_constructible_v<StoredValue>
+			= default;
+
 			constexpr slot_storage(
 				const slot_storage& other
 			) noexcept( std::is_nothrow_copy_constructible_v<StoredValue> )
-				requires std::copy_constructible<StoredValue>
+				requires( std::copy_constructible<StoredValue> && !std::is_trivially_copy_constructible_v<StoredValue> )
 				: m_value( other.m_value )
 			{
 			}
 
+			constexpr slot_storage( slot_storage&& ) noexcept
+				requires std::is_trivially_move_constructible_v<StoredValue>
+			= default;
+
 			constexpr slot_storage( slot_storage&& other ) noexcept( std::is_nothrow_move_constructible_v<StoredValue> )
-				requires std::move_constructible<StoredValue>
+				requires( std::move_constructible<StoredValue> && !std::is_trivially_move_constructible_v<StoredValue> )
 				: m_value( std::move( other.m_value ) )
 			{
 			}
@@ -315,11 +331,11 @@ namespace mclo::detail
 		using difference_type = std::ptrdiff_t;
 		using hasher = Hash;
 		using key_equal = KeyEquals;
-		using reference = StoredValue&;
+		using reference = std::conditional_t<MutableValues, StoredValue&, const StoredValue&>;
 		using const_reference = const StoredValue&;
-		using pointer = StoredValue*;
+		using pointer = std::conditional_t<MutableValues, StoredValue*, const StoredValue*>;
 		using const_pointer = const StoredValue*;
-		using iterator = mph_iterator<false>;
+		using iterator = mph_iterator<!MutableValues>;
 		using const_iterator = mph_iterator<true>;
 		using reverse_iterator = std::reverse_iterator<iterator>;
 		using const_reverse_iterator = std::reverse_iterator<const_iterator>;
@@ -329,122 +345,10 @@ namespace mclo::detail
 		/// slot, and then constructs the stored values directly into those slots without default-constructing them.
 		/// @param data The exact set of @p Size elements to store; keys must be unique.
 		constexpr mph_base( const sized_array<value_type>& data )
+			requires std::copy_constructible<StoredValue>
 		{
-			sized_array<primary_bucket_entry> bucket_entries{};
-			sized_array<primary_bucket> buckets{};
+			const sized_array<std::size_t> slot_data_index = compute_slot_indices( data );
 
-			for ( std::size_t data_index = 0; data_index < Size; ++data_index )
-			{
-				primary_bucket_entry& entry = bucket_entries[ data_index ];
-				entry.m_data_index = data_index;
-
-				const std::size_t bucket_index = hash( get_key( data[ data_index ] ), primary_salt ) % Size;
-				primary_bucket& bucket = buckets[ bucket_index ];
-				++bucket.m_size;
-
-				entry.m_next = bucket.m_head;
-				bucket.m_head = &entry;
-			}
-
-			// Process the largest buckets first as they are hardest to find a valid salt for.
-			sized_array<std::size_t> sorted_bucket_indices{};
-			std::iota( sorted_bucket_indices.begin(), sorted_bucket_indices.end(), 0 );
-
-			std::sort(
-				sorted_bucket_indices.begin(),
-				sorted_bucket_indices.end(),
-				[ &buckets ]( const std::size_t lhs_index, const std::size_t rhs_index ) {
-					return buckets[ lhs_index ].m_size > buckets[ rhs_index ].m_size;
-				}
-			);
-
-			// Stores data index + 1; 0 means unused.
-			sized_array<std::size_t> slot_data_index{};
-			sized_array<std::size_t> placed_slots{};
-
-			std::size_t sorted_index = 0;
-			for ( ; sorted_index < Size; ++sorted_index )
-			{
-				const std::size_t bucket_index = sorted_bucket_indices[ sorted_index ];
-				const primary_bucket& bucket = buckets[ bucket_index ];
-
-				if ( bucket.m_size <= 1 )
-				{
-					break;
-				}
-
-				// Duplicate keys always land in the same primary bucket; fail fast instead of spinning to overflow.
-				for ( const primary_bucket_entry* a = bucket.m_head; a != nullptr; a = a->m_next )
-				{
-					for ( const primary_bucket_entry* b = a->m_next; b != nullptr; b = b->m_next )
-					{
-						MCLO_ASSERT(
-							!equals( get_key( data[ a->m_data_index ] ), get_key( data[ b->m_data_index ] ) ),
-							"Duplicate key provided to minimal perfect hash container"
-						);
-					}
-				}
-
-				std::int32_t salt = 0;
-				std::size_t placed_count = 0;
-				primary_bucket_entry* next = bucket.m_head;
-
-				while ( next )
-				{
-					const std::size_t data_index = next->m_data_index;
-					const std::size_t slot =
-						hash( get_key( data[ data_index ] ), static_cast<std::size_t>( salt ) ) % Size;
-					if ( slot_data_index[ slot ] != 0 )
-					{
-						// Undo only the slots written during this failed attempt (O(bucket.m_size) instead of O(Size)).
-						for ( std::size_t i = 0; i < placed_count; ++i )
-						{
-							slot_data_index[ placed_slots[ i ] ] = 0;
-						}
-						placed_count = 0;
-						next = bucket.m_head;
-						MCLO_ASSERT(
-							salt < std::numeric_limits<std::int32_t>::max(),
-							"Exhausted salt space while building minimal perfect hash"
-						);
-						++salt;
-					}
-					else
-					{
-						slot_data_index[ slot ] = data_index + 1;
-						placed_slots[ placed_count++ ] = slot;
-						next = next->m_next;
-					}
-				}
-
-				m_salts[ bucket_index ] = salt;
-			}
-
-			// Single-element buckets take the remaining free slots directly, stored as -slot - 1.
-			std::size_t empty_search_start = 0;
-			for ( ; sorted_index < Size; ++sorted_index )
-			{
-				const std::size_t bucket_index = sorted_bucket_indices[ sorted_index ];
-				const primary_bucket& bucket = buckets[ bucket_index ];
-
-				if ( bucket.m_size == 0 )
-				{
-					break;
-				}
-
-				for ( std::size_t index = empty_search_start; index < Size; ++index )
-				{
-					if ( slot_data_index[ index ] == 0 )
-					{
-						m_salts[ bucket_index ] = -static_cast<std::int32_t>( index ) - 1;
-						empty_search_start = index + 1;
-						slot_data_index[ index ] = bucket.m_head->m_data_index + 1;
-						break;
-					}
-				}
-			}
-
-			// Construct each value directly into its resolved union slot.
 			construction_guard guard{ m_storage, 0 };
 			for ( std::size_t slot = 0; slot < Size; ++slot )
 			{
@@ -457,8 +361,67 @@ namespace mclo::detail
 			guard.constructed = 0;
 		}
 
-		constexpr mph_base( const mph_base& ) = default;
-		constexpr mph_base( mph_base&& ) = default;
+		/// @brief Constructs the container by building a minimal perfect hash and moving elements from @p data.
+		/// @param data The exact set of @p Size elements to move into the container; keys must be unique.
+		constexpr mph_base( sized_array<value_type>&& data )
+			requires std::move_constructible<StoredValue>
+		{
+			const sized_array<std::size_t> slot_data_index = compute_slot_indices( data );
+
+			construction_guard guard{ m_storage, 0 };
+			for ( std::size_t slot = 0; slot < Size; ++slot )
+			{
+				const std::size_t stored_index = slot_data_index[ slot ];
+				MCLO_ASSUME( stored_index != 0, "Data at slot should be non zero" );
+				const std::size_t data_index = stored_index - 1;
+				std::construct_at( std::addressof( m_storage[ slot ].m_value ), std::move( data[ data_index ] ) );
+				guard.constructed = slot + 1;
+			}
+			guard.constructed = 0;
+		}
+
+		constexpr mph_base( const mph_base& ) noexcept
+			requires std::is_trivially_copy_constructible_v<StoredValue>
+		= default;
+
+		constexpr mph_base( const mph_base& other ) noexcept( std::is_nothrow_copy_constructible_v<StoredValue> )
+			requires( std::copy_constructible<StoredValue> && !std::is_trivially_copy_constructible_v<StoredValue> )
+			: Hash( other )
+			, KeyEquals( other )
+			, GetKey( other )
+			, m_salts( other.m_salts )
+		{
+			construction_guard guard{ m_storage, 0 };
+			for ( std::size_t slot = 0; slot < Size; ++slot )
+			{
+				std::construct_at( std::addressof( m_storage[ slot ].m_value ), other.m_storage[ slot ].m_value );
+				guard.constructed = slot + 1;
+			}
+			guard.constructed = 0;
+		}
+
+		constexpr mph_base( mph_base&& ) noexcept
+			requires std::is_trivially_move_constructible_v<StoredValue>
+		= default;
+
+		constexpr mph_base( mph_base&& other ) noexcept( std::is_nothrow_move_constructible_v<StoredValue> )
+			requires( std::move_constructible<StoredValue> && !std::is_trivially_move_constructible_v<StoredValue> )
+			: Hash( std::move( other ) )
+			, KeyEquals( std::move( other ) )
+			, GetKey( std::move( other ) )
+			, m_salts( other.m_salts )
+		{
+			construction_guard guard{ m_storage, 0 };
+			for ( std::size_t slot = 0; slot < Size; ++slot )
+			{
+				std::construct_at(
+					std::addressof( m_storage[ slot ].m_value ), std::move( other.m_storage[ slot ].m_value )
+				);
+				guard.constructed = slot + 1;
+			}
+			guard.constructed = 0;
+		}
+
 		mph_base& operator=( const mph_base& ) = delete;
 		mph_base& operator=( mph_base&& ) = delete;
 
@@ -589,7 +552,7 @@ namespace mclo::detail
 		{
 			const std::size_t salt_index = hash( key, primary_salt ) % Size;
 			const std::int32_t salt_value = m_salts[ salt_index ];
-			return salt_value < 0 ? static_cast<size_type>( -salt_value - 1 )
+			return salt_value < 0 ? static_cast<size_type>( ~salt_value )
 								  : ( hash( key, static_cast<std::size_t>( salt_value ) ) % Size );
 		}
 
@@ -618,6 +581,125 @@ namespace mclo::detail
 		}
 
 	private:
+		constexpr sized_array<std::size_t> compute_slot_indices( const sized_array<value_type>& data )
+		{
+			sized_array<primary_bucket_entry> bucket_entries{};
+			sized_array<primary_bucket> buckets{};
+
+			for ( std::size_t data_index = 0; data_index < Size; ++data_index )
+			{
+				primary_bucket_entry& entry = bucket_entries[ data_index ];
+				entry.m_data_index = data_index;
+
+				const std::size_t bucket_index = hash( get_key( data[ data_index ] ), primary_salt ) % Size;
+				primary_bucket& bucket = buckets[ bucket_index ];
+				++bucket.m_size;
+
+				entry.m_next = bucket.m_head;
+				bucket.m_head = &entry;
+			}
+
+			// Process the largest buckets first as they are hardest to find a valid salt for.
+			sized_array<std::size_t> sorted_bucket_indices{};
+			std::iota( sorted_bucket_indices.begin(), sorted_bucket_indices.end(), 0 );
+
+			std::sort(
+				sorted_bucket_indices.begin(),
+				sorted_bucket_indices.end(),
+				[ &buckets ]( const std::size_t lhs_index, const std::size_t rhs_index ) {
+					return buckets[ lhs_index ].m_size > buckets[ rhs_index ].m_size;
+				}
+			);
+
+			// Stores data index + 1; 0 means unused.
+			sized_array<std::size_t> slot_data_index{};
+			sized_array<std::size_t> placed_slots{};
+
+			std::size_t sorted_index = 0;
+			for ( ; sorted_index < Size; ++sorted_index )
+			{
+				const std::size_t bucket_index = sorted_bucket_indices[ sorted_index ];
+				const primary_bucket& bucket = buckets[ bucket_index ];
+
+				if ( bucket.m_size <= 1 )
+				{
+					break;
+				}
+
+				// Duplicate keys always land in the same primary bucket; fail fast instead of spinning to overflow.
+				for ( const primary_bucket_entry* a = bucket.m_head; a != nullptr; a = a->m_next )
+				{
+					for ( const primary_bucket_entry* b = a->m_next; b != nullptr; b = b->m_next )
+					{
+						MCLO_ASSERT(
+							!equals( get_key( data[ a->m_data_index ] ), get_key( data[ b->m_data_index ] ) ),
+							"Duplicate key provided to minimal perfect hash container"
+						);
+					}
+				}
+
+				std::int32_t salt = 0;
+				std::size_t placed_count = 0;
+				primary_bucket_entry* next = bucket.m_head;
+
+				while ( next )
+				{
+					const std::size_t data_index = next->m_data_index;
+					const std::size_t slot =
+						hash( get_key( data[ data_index ] ), static_cast<std::size_t>( salt ) ) % Size;
+					if ( slot_data_index[ slot ] != 0 )
+					{
+						// Undo only the slots written during this failed attempt (O(bucket.m_size) instead of O(Size)).
+						for ( std::size_t i = 0; i < placed_count; ++i )
+						{
+							slot_data_index[ placed_slots[ i ] ] = 0;
+						}
+						placed_count = 0;
+						next = bucket.m_head;
+						MCLO_ASSERT(
+							salt < std::numeric_limits<std::int32_t>::max(),
+							"Exhausted salt space while building minimal perfect hash"
+						);
+						++salt;
+					}
+					else
+					{
+						slot_data_index[ slot ] = data_index + 1;
+						placed_slots[ placed_count++ ] = slot;
+						next = next->m_next;
+					}
+				}
+
+				m_salts[ bucket_index ] = salt;
+			}
+
+			// Single-element buckets take the remaining free slots directly, stored as ~slot (i.e. -slot - 1).
+			std::size_t empty_search_start = 0;
+			for ( ; sorted_index < Size; ++sorted_index )
+			{
+				const std::size_t bucket_index = sorted_bucket_indices[ sorted_index ];
+				const primary_bucket& bucket = buckets[ bucket_index ];
+
+				if ( bucket.m_size == 0 )
+				{
+					break;
+				}
+
+				for ( std::size_t index = empty_search_start; index < Size; ++index )
+				{
+					if ( slot_data_index[ index ] == 0 )
+					{
+						m_salts[ bucket_index ] = ~static_cast<std::int32_t>( index );
+						empty_search_start = index + 1;
+						slot_data_index[ index ] = bucket.m_head->m_data_index + 1;
+						break;
+					}
+				}
+			}
+
+			return slot_data_index;
+		}
+
 		storage_array m_storage{};
 		sized_array<std::int32_t> m_salts{};
 	};

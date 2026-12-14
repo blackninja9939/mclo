@@ -116,3 +116,87 @@ TEST_CASE(
 	STATIC_CHECK( map.at( 2 ).x == 20 );
 	CHECK_THROWS_AS( ( void )map.at( 99 ), std::out_of_range );
 }
+
+static_assert( std::same_as<mclo::mph_set<int, 3>::iterator, mclo::mph_set<int, 3>::const_iterator> );
+static_assert( std::is_trivially_copy_constructible_v<mclo::mph_map<int, int, 4>> );
+static_assert( std::is_trivially_copy_constructible_v<mclo::mph_set<int, 4>> );
+
+TEST_CASE( "mph_set of std::optional<int> containing both nullopt and zero, builds and finds both", "[mph]" )
+{
+	static constexpr mclo::mph_set<std::optional<int>, 3> set{ { { std::nullopt, 0, 42 } } };
+
+	STATIC_CHECK( set.contains( std::nullopt ) );
+	STATIC_CHECK( set.contains( 0 ) );
+	STATIC_CHECK( set.contains( 42 ) );
+	STATIC_CHECK_FALSE( set.contains( 1 ) );
+}
+
+TEST_CASE( "mph_map with move-only values, move construct from array, stores and looks up values", "[mph]" )
+{
+	std::array<std::pair<const int, std::unique_ptr<int>>, 2> entries{
+		std::pair<const int, std::unique_ptr<int>>{ 1, std::make_unique<int>( 100 ) },
+		std::pair<const int, std::unique_ptr<int>>{ 2, std::make_unique<int>( 200 ) },
+	};
+
+	mclo::mph_map<int, std::unique_ptr<int>, 2> map( std::move( entries ) );
+
+	REQUIRE( map[ 1 ] != nullptr );
+	REQUIRE( map[ 2 ] != nullptr );
+	CHECK( *map[ 1 ] == 100 );
+	CHECK( *map[ 2 ] == 200 );
+}
+
+TEST_CASE(
+	"mph_map with throwing copy constructor, copy throws mid-array, destroys already-constructed slots", "[mph]"
+)
+{
+	int live = 0;
+	int copies_left = 2;
+
+	struct throwing_val
+	{
+		int* live_count;
+		int* remaining;
+
+		throwing_val( int& l, int& r ) noexcept
+			: live_count( &l )
+			, remaining( &r )
+		{
+			++( *live_count );
+		}
+		throwing_val( const throwing_val& other )
+			: live_count( other.live_count )
+			, remaining( other.remaining )
+		{
+			if ( *remaining == 0 )
+			{
+				throw std::runtime_error( "copy failed" );
+			}
+			--( *remaining );
+			++( *live_count );
+		}
+		throwing_val( throwing_val&& other ) noexcept
+			: live_count( other.live_count )
+			, remaining( other.remaining )
+		{
+			++( *live_count );
+		}
+		~throwing_val()
+		{
+			--( *live_count );
+		}
+	};
+
+	{
+		std::array<std::pair<const int, throwing_val>, 4> entries{
+			std::pair<const int, throwing_val>{ 1, throwing_val{ live, copies_left } },
+			std::pair<const int, throwing_val>{ 2, throwing_val{ live, copies_left } },
+			std::pair<const int, throwing_val>{ 3, throwing_val{ live, copies_left } },
+			std::pair<const int, throwing_val>{ 4, throwing_val{ live, copies_left } },
+		};
+		const mclo::mph_map<int, throwing_val, 4> map( std::move( entries ) );
+
+		CHECK_THROWS_AS( ( mclo::mph_map<int, throwing_val, 4>( map ) ), std::runtime_error );
+	}
+	CHECK( live == 0 );
+}

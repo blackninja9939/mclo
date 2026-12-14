@@ -32,8 +32,10 @@ namespace mclo
 	public:
 		// 2^Bits - 1 = Max value we can fit in the bits, -1 to account for 0
 		// max_index is -2 because we use the actual max for a null state
-		static constexpr auto max_index = mclo::pow2<representation_type>( index_bits ) - 2;
-		static constexpr auto max_generation = mclo::pow2<representation_type>( GenerationBits ) - 1;
+		static constexpr representation_type max_index =
+			static_cast<representation_type>( mclo::pow2<representation_type>( index_bits ) - 2 );
+		static constexpr representation_type max_generation =
+			static_cast<representation_type>( mclo::pow2<representation_type>( GenerationBits ) - 1 );
 
 		/// @brief Get the handle as a single combined value with the generation stored in the upper bits and index in
 		/// the lower

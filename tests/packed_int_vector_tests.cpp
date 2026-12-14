@@ -1206,3 +1206,30 @@ TEST_CASE(
 
 	CHECK( vec.underlying().size() == 1 );
 }
+
+TEST_CASE(
+	"packed_int_vector with boundary-crossing width, shrink shrink_to_fit then resize larger, zeroes straddling "
+	"element",
+	"[packed_int_vector]"
+)
+{
+	mclo::packed_int_vector<7, std::uint8_t> vec;
+	vec.resize( 2, 0x7F );
+
+	vec.resize( 1 );
+	vec.shrink_to_fit();
+	vec.resize( 2 );
+
+	CHECK( vec.get( 0 ) == 0x7F );
+	CHECK( vec.get( 1 ) == 0 );
+}
+
+TEST_CASE( "packed_int_vector, resize or reserve past max_size, throws length_error", "[packed_int_vector]" )
+{
+	mclo::packed_int_vector<5, std::uint64_t> vec;
+	const auto too_big = vec.max_size() + 1;
+
+	CHECK_THROWS_AS( vec.reserve( too_big ), std::length_error );
+	CHECK_THROWS_AS( vec.resize( too_big ), std::length_error );
+	CHECK_THROWS_AS( vec.resize( too_big, 1 ), std::length_error );
+}

@@ -607,3 +607,106 @@ TEST_CASE(
 	CHECK( std::erase_if( list, []( const test_type& v ) { return v.i == 3; } ) == 1 );
 	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1 } ) );
 }
+
+TEST_CASE(
+	"two sorted intrusive_forward_lists, merge, performs at most N+M-1 comparisons and is stable",
+	"[intrusive][intrusive_forward_list]"
+)
+{
+	struct keyed_node : mclo::intrusive_forward_list_hook<>
+	{
+		int key;
+		int id;
+		keyed_node( const int k, const int i ) noexcept
+			: key( k )
+			, id( i )
+		{
+		}
+	};
+
+	std::vector<keyed_node> lhs_nodes;
+	std::vector<keyed_node> rhs_nodes;
+	for ( int k = 0; k < 20; ++k )
+	{
+		lhs_nodes.emplace_back( k * 2 + 1, k );
+		rhs_nodes.emplace_back( k * 2, 100 + k );
+	}
+	lhs_nodes.emplace_back( 10, 500 );
+	rhs_nodes.emplace_back( 10, 600 );
+	// Re-sort vectors by key so lists are sorted
+	std::ranges::stable_sort( lhs_nodes, {}, &keyed_node::key );
+	std::ranges::stable_sort( rhs_nodes, {}, &keyed_node::key );
+
+	mclo::intrusive_forward_list<keyed_node> lhs( lhs_nodes );
+	mclo::intrusive_forward_list<keyed_node> rhs( rhs_nodes );
+
+	std::size_t comparisons = 0;
+	lhs.merge( rhs, [ & ]( const keyed_node& a, const keyed_node& b ) noexcept {
+		++comparisons;
+		return a.key < b.key;
+	} );
+
+	CHECK( rhs.empty() );
+	CHECK( comparisons <= lhs_nodes.size() + rhs_nodes.size() - 1 );
+
+	int prev_key = -1;
+	std::vector<int> key10_ids;
+	for ( const auto& node : lhs )
+	{
+		CHECK( node.key >= prev_key );
+		prev_key = node.key;
+		if ( node.key == 10 )
+		{
+			key10_ids.push_back( node.id );
+		}
+	}
+	// Element from lhs (id=500) must precede equal-key elements from rhs (id=105, 600)
+	CHECK_THAT( key10_ids, RangeEquals( std::vector<int>{ 500, 105, 600 } ) );
+}
+
+TEST_CASE(
+	"intrusive_forward_list, insert_after from throwing iterator, keeps existing tail linked",
+	"[intrusive][intrusive_forward_list]"
+)
+{
+	std::vector<test_type> existing = { 1, 99 };
+	std::vector<test_type> to_insert = { 2, 3, 4 };
+	mclo::intrusive_forward_list<test_type> list( existing );
+
+	struct throwing_it
+	{
+		using difference_type = std::ptrdiff_t;
+		using value_type = test_type;
+		test_type* ptr = nullptr;
+		int remaining = 0;
+
+		test_type& operator*() const
+		{
+			if ( remaining == 0 )
+			{
+				throw std::runtime_error( "deref failed" );
+			}
+			return *ptr;
+		}
+		throwing_it& operator++() noexcept
+		{
+			++ptr;
+			--remaining;
+			return *this;
+		}
+		void operator++( int ) noexcept
+		{
+			++( *this );
+		}
+		bool operator==( const throwing_it& other ) const noexcept
+		{
+			return ptr == other.ptr;
+		}
+	};
+
+	CHECK_THROWS_AS(
+		list.insert_after( list.begin(), throwing_it{ to_insert.data(), 1 }, throwing_it{ to_insert.data() + 3, 0 } ),
+		std::runtime_error
+	);
+	CHECK_THAT( list, RangeEquals( std::vector<test_type>{ 1, 2, 99 } ) );
+}

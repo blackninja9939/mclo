@@ -4,6 +4,7 @@
 
 #include <initializer_list>
 #include <ranges>
+#include <stdexcept>
 #include <vector>
 
 namespace mclo
@@ -47,13 +48,18 @@ namespace mclo
 		using base::max_value;
 
 		/// @brief Default construct an empty packed_int_vector
-		constexpr packed_int_vector() noexcept = default;
+		constexpr packed_int_vector() noexcept( std::is_nothrow_default_constructible_v<UnderlyingContainer> ) =
+			default;
 
 		/// @brief Construct a packed_int_vector with the given number of zero-initialized virtual elements
 		/// @param size Number of virtual integers to store
 		constexpr explicit packed_int_vector( const size_type size )
 			: m_size( size )
 		{
+			if ( size > max_size() ) [[unlikely]]
+			{
+				throw std::length_error( "packed_int_vector size exceeds max_size" );
+			}
 			m_container.resize( base::required_physical_size( size ) );
 		}
 
@@ -83,6 +89,11 @@ namespace mclo
 		constexpr void push_back( const value_type value )
 		{
 			MCLO_DEBUG_ASSERT( value <= max_value, "Value exceeds maximum for BitWidth" );
+
+			if ( m_size >= max_size() ) [[unlikely]]
+			{
+				throw std::length_error( "packed_int_vector size exceeds max_size" );
+			}
 
 			const size_type current_size = m_container.size();
 			const size_type needed = base::required_physical_size( m_size + 1 );
@@ -161,6 +172,10 @@ namespace mclo
 		/// @param new_cap Minimum virtual capacity to reserve
 		constexpr void reserve( const size_type new_cap )
 		{
+			if ( new_cap > max_size() ) [[unlikely]]
+			{
+				throw std::length_error( "packed_int_vector capacity exceeds max_size" );
+			}
 			m_container.reserve( base::required_physical_size( new_cap ) );
 		}
 
@@ -169,7 +184,10 @@ namespace mclo
 		/// @param new_size New number of virtual integers
 		constexpr void resize( const size_type new_size )
 		{
-			MCLO_DEBUG_ASSERT( new_size <= max_size(), "Virtual size exceeds max_size" );
+			if ( new_size > max_size() ) [[unlikely]]
+			{
+				throw std::length_error( "packed_int_vector size exceeds max_size" );
+			}
 			const size_type old_size = m_size;
 			if ( new_size > old_size )
 			{
@@ -182,6 +200,7 @@ namespace mclo
 				m_size = new_size;
 
 				// Zero any newly exposed slots that may still contain stale bits from a prior shrink/clear/pop_back.
+				// Use ceil_divide so an element straddling the boundary of old_physical is also cleared.
 				if ( old_physical > 0 )
 				{
 					constexpr size_type bits_per_underlying = sizeof( underlying_type ) * CHAR_BIT;
@@ -189,7 +208,11 @@ namespace mclo
 						old_physical > ( std::numeric_limits<size_type>::max() / bits_per_underlying )
 						? new_size
 						: std::min(
-							  new_size, static_cast<size_type>( ( old_physical * bits_per_underlying ) / bit_width )
+							  new_size,
+							  mclo::ceil_divide<size_type>(
+								  static_cast<size_type>( old_physical * bits_per_underlying ),
+								  static_cast<size_type>( bit_width )
+							  )
 						  );
 					for ( size_type i = old_size; i < dirty_limit; ++i )
 					{
@@ -208,7 +231,10 @@ namespace mclo
 		/// @param value Value to fill new elements with
 		constexpr void resize( const size_type new_size, const value_type value )
 		{
-			MCLO_DEBUG_ASSERT( new_size <= max_size(), "Virtual size exceeds max_size" );
+			if ( new_size > max_size() ) [[unlikely]]
+			{
+				throw std::length_error( "packed_int_vector size exceeds max_size" );
+			}
 			const size_type old_size = m_size;
 			if ( new_size > old_size )
 			{
@@ -242,14 +268,16 @@ namespace mclo
 			m_size = 0;
 		}
 
-		constexpr void swap( packed_int_vector& other ) noexcept
+		constexpr void swap( packed_int_vector& other ) noexcept( std::is_nothrow_swappable_v<UnderlyingContainer> )
 		{
 			using std::swap;
 			swap( m_container, other.m_container );
 			swap( m_size, other.m_size );
 		}
 
-		friend constexpr void swap( packed_int_vector& lhs, packed_int_vector& rhs ) noexcept
+		friend constexpr void swap( packed_int_vector& lhs, packed_int_vector& rhs ) noexcept(
+			noexcept( lhs.swap( rhs ) )
+		)
 		{
 			lhs.swap( rhs );
 		}

@@ -767,3 +767,137 @@ TEST_CASE(
 	CHECK( moved.lookup( handle )->get_allocator().resource() == &resource2 );
 	CHECK( *moved.lookup( handle ) == "a long string that bypasses small string optimization" );
 }
+
+static_assert( std::same_as<mclo::dense_slot_map<int, 8, 2>::size_type, std::uint8_t> );
+static_assert( std::same_as<mclo::dense_slot_map<int, 16, 4>::size_type, std::uint16_t> );
+
+TEST_CASE(
+	"dense_slot_map with throwing move-assign, erase throws, preserves invariants and handle validity", "[slot_map]"
+)
+{
+	struct throw_on_move_assign
+	{
+		int value = 0;
+		bool* should_throw = nullptr;
+
+		throw_on_move_assign( const int v, bool& flag ) noexcept
+			: value( v )
+			, should_throw( &flag )
+		{
+		}
+		throw_on_move_assign( throw_on_move_assign&& other ) noexcept = default;
+		throw_on_move_assign& operator=( throw_on_move_assign&& other )
+		{
+			if ( should_throw && *should_throw )
+			{
+				throw std::runtime_error( "move assign failed" );
+			}
+			value = other.value;
+			should_throw = other.should_throw;
+			return *this;
+		}
+	};
+
+	static_assert( std::is_nothrow_move_constructible_v<throw_on_move_assign> );
+	static_assert( !std::is_nothrow_move_assignable_v<throw_on_move_assign> );
+	static_assert( !noexcept( std::declval<mclo::dense_slot_map<throw_on_move_assign>&>().pop(
+		mclo::dense_slot_map<throw_on_move_assign>::handle_type{}
+	) ) );
+
+	bool should_throw = false;
+	mclo::dense_slot_map<throw_on_move_assign> map;
+	const auto h1 = map.emplace( 10, should_throw );
+	const auto h2 = map.emplace( 20, should_throw );
+
+	should_throw = true;
+	CHECK_THROWS_AS( map.erase( h1 ), std::runtime_error );
+
+	CHECK( map.size() == 2 );
+	CHECK( map.is_valid( h1 ) );
+	CHECK( map.is_valid( h2 ) );
+	REQUIRE( map.lookup( h1 ) != nullptr );
+	REQUIRE( map.lookup( h2 ) != nullptr );
+	CHECK( map.lookup( h1 )->value == 10 );
+	CHECK( map.lookup( h2 )->value == 20 );
+
+	should_throw = false;
+	map.erase( h1 );
+	CHECK( map.size() == 1 );
+	CHECK_FALSE( map.is_valid( h1 ) );
+	REQUIRE( map.lookup( h2 ) != nullptr );
+	CHECK( map.lookup( h2 )->value == 20 );
+}
+
+TEST_CASE(
+	"dense_slot_map at capacity, insert self-aliased element causing reallocation, preserves original value",
+	"[slot_map]"
+)
+{
+	mclo::dense_slot_map<std::string> map;
+	const auto h0 = map.emplace( "a long heap-allocated string to catch use-after-free" );
+
+	// Fill to exact capacity so the next insert must reallocate
+	while ( map.size() < map.capacity() )
+	{
+		( void )map.emplace( "filler" );
+	}
+	REQUIRE( map.size() == map.capacity() );
+
+	const auto h_dup = map.insert( *map.lookup( h0 ) );
+
+	REQUIRE( map.lookup( h0 ) != nullptr );
+	REQUIRE( map.lookup( h_dup ) != nullptr );
+	CHECK( *map.lookup( h0 ) == "a long heap-allocated string to catch use-after-free" );
+	CHECK( *map.lookup( h_dup ) == "a long heap-allocated string to catch use-after-free" );
+}
+
+TEST_CASE(
+	"pmr::dense_slot_map with failing destination resource, cross-allocator move, leaves source intact", "[slot_map]"
+)
+{
+	class toggle_fail_resource final : public std::pmr::memory_resource
+	{
+	public:
+		bool should_fail = false;
+
+	private:
+		void* do_allocate( const std::size_t bytes, const std::size_t alignment ) override
+		{
+			if ( should_fail )
+			{
+				throw std::bad_alloc();
+			}
+			return std::pmr::new_delete_resource()->allocate( bytes, alignment );
+		}
+		void do_deallocate( void* ptr, const std::size_t bytes, const std::size_t alignment ) override
+		{
+			std::pmr::new_delete_resource()->deallocate( ptr, bytes, alignment );
+		}
+		bool do_is_equal( const std::pmr::memory_resource& other ) const noexcept override
+		{
+			return this == &other;
+		}
+	};
+
+	std::pmr::monotonic_buffer_resource source_resource( 2048 );
+	mclo::pmr::dense_slot_map<int> source( &source_resource );
+	const auto h1 = source.insert( 42 );
+	const auto h2 = source.insert( 99 );
+
+	toggle_fail_resource dest_resource;
+	mclo::pmr::dense_slot_map<int> dest( &dest_resource );
+	dest_resource.should_fail = true;
+
+	CHECK_THROWS_AS( ( dest = std::move( source ) ), std::bad_alloc );
+	CHECK( dest.empty() );
+	CHECK( source.size() == 2 );
+	REQUIRE( source.lookup( h1 ) != nullptr );
+	REQUIRE( source.lookup( h2 ) != nullptr );
+	CHECK( *source.lookup( h1 ) == 42 );
+	CHECK( *source.lookup( h2 ) == 99 );
+
+	CHECK_THROWS_AS( ( mclo::pmr::dense_slot_map<int>( std::move( source ), &dest_resource ) ), std::bad_alloc );
+	CHECK( source.size() == 2 );
+	REQUIRE( source.lookup( h1 ) != nullptr );
+	CHECK( *source.lookup( h1 ) == 42 );
+}

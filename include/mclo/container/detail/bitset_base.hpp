@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mclo/concepts/any_of_type.hpp"
 #include "mclo/container/span.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/numeric/math.hpp"
@@ -19,8 +20,19 @@
 namespace mclo::detail
 {
 	template <typename T>
-	concept bitset_convertible_range =
-		std::ranges::input_range<T> && std::convertible_to<std::ranges::range_reference_t<T>, bool>;
+	concept bitset_char_type = mclo::any_of_type<
+		std::remove_cv_t<T>,
+		char,
+		wchar_t,
+#ifdef __cpp_char8_t
+		char8_t,
+#endif
+		char16_t,
+		char32_t>;
+
+	template <typename T>
+	concept bitset_convertible_range = std::ranges::input_range<T> && !bitset_char_type<std::ranges::range_value_t<T>>
+		&& std::convertible_to<std::ranges::range_reference_t<T>, bool>;
 
 	template <typename UnderlyingType>
 	[[nodiscard]] constexpr std::size_t num_values_for_bits( const std::size_t num_bits ) noexcept
@@ -128,7 +140,7 @@ namespace mclo::detail
 		}
 
 		template <bitset_convertible_range Range>
-		constexpr void init_from_range( Range&& range ) noexcept
+		constexpr void init_from_range( Range&& range )
 		{
 			size_type max_size = this->size();
 
@@ -159,7 +171,7 @@ namespace mclo::detail
 
 	public:
 		/// @brief Construct the bitset with no set bits
-		constexpr bitset_base() noexcept = default;
+		constexpr bitset_base() noexcept( std::is_nothrow_default_constructible_v<underlying_container> ) = default;
 
 		/// @brief Gets the total number of bits in the bitset
 		/// @return Number of bits
@@ -418,7 +430,8 @@ namespace mclo::detail
 		/// @brief Iterate over every set bit and call func with the position
 		/// @details Optimized for fast looping vs find_first_set or test loops
 		/// @param func Callable that takes the size_type position
-		constexpr void for_each_set( std::invocable<size_type> auto func ) const noexcept
+		template <std::invocable<size_type> Func>
+		constexpr void for_each_set( Func func ) const noexcept( std::is_nothrow_invocable_v<Func&, size_type> )
 		{
 			for ( size_type page = 0, end = m_container.size(); page < end; ++page )
 			{
@@ -499,7 +512,9 @@ namespace mclo::detail
 		/// @param lhs Left set to &
 		/// @param rhs Right set to &
 		/// @return New set with the & of every bit
-		[[nodiscard]] friend constexpr Derived operator&( const Derived& lhs, const Derived& rhs ) noexcept
+		[[nodiscard]] friend constexpr Derived operator&(
+			const Derived& lhs, const Derived& rhs
+		) noexcept( std::is_nothrow_copy_constructible_v<Derived> )
 		{
 			Derived result = lhs;
 			result &= rhs;
@@ -524,7 +539,9 @@ namespace mclo::detail
 		/// @param lhs Left set to |
 		/// @param rhs Right set to |
 		/// @return New set with the | of every bit
-		[[nodiscard]] friend constexpr Derived operator|( const Derived& lhs, const Derived& rhs ) noexcept
+		[[nodiscard]] friend constexpr Derived operator|(
+			const Derived& lhs, const Derived& rhs
+		) noexcept( std::is_nothrow_copy_constructible_v<Derived> )
 		{
 			Derived result = lhs;
 			result |= rhs;
@@ -549,7 +566,9 @@ namespace mclo::detail
 		/// @param lhs Left set to ^
 		/// @param rhs Right set to ^
 		/// @return New set with the ^ of every bit
-		[[nodiscard]] friend constexpr Derived operator^( const Derived& lhs, const Derived& rhs ) noexcept
+		[[nodiscard]] friend constexpr Derived operator^(
+			const Derived& lhs, const Derived& rhs
+		) noexcept( std::is_nothrow_copy_constructible_v<Derived> )
 		{
 			Derived result = lhs;
 			result ^= rhs;
@@ -662,7 +681,9 @@ namespace mclo::detail
 		/// @brief Left shifted copy of the set by pos bits
 		/// @param pos Amount to shift by
 		/// @return The new shifted set
-		[[nodiscard]] constexpr Derived operator<<( const size_type pos ) const noexcept
+		[[nodiscard]] constexpr Derived operator<<(
+			const size_type pos
+		) const noexcept( std::is_nothrow_copy_constructible_v<Derived> )
 		{
 			Derived copy( as_derived() );
 			copy <<= pos;
@@ -672,7 +693,9 @@ namespace mclo::detail
 		/// @brief Right shifted copy of the set by pos bits
 		/// @param pos Amount to shift by
 		/// @return The new shifted set
-		[[nodiscard]] constexpr Derived operator>>( const size_type pos ) const noexcept
+		[[nodiscard]] constexpr Derived operator>>(
+			const size_type pos
+		) const noexcept( std::is_nothrow_copy_constructible_v<Derived> )
 		{
 			Derived copy( as_derived() );
 			copy >>= pos;
