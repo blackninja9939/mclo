@@ -16,26 +16,36 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator*( const Derived& lhs, const Scalar& rhs ) noexcept(
-				noexcept( Derived( lhs.value * rhs ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value * rhs ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const Scalar& b ) {
+					static_cast<typename Derived::value_type>( a * b );
+				}
 			{
-				return Derived( lhs.value * rhs );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value * rhs ) );
 			}
 			[[nodiscard]] friend constexpr Derived operator*( const Scalar& lhs, const Derived& rhs ) noexcept(
-				noexcept( Derived( lhs * rhs.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs * rhs.value ) ) )
 			)
+				requires requires( const Scalar& a, const typename Derived::value_type& b ) {
+					static_cast<typename Derived::value_type>( a * b );
+				}
 			{
-				return Derived( lhs * rhs.value );
+				return Derived( static_cast<typename Derived::value_type>( lhs * rhs.value ) );
 			}
 			[[nodiscard]] friend constexpr Derived operator/( const Derived& lhs, const Scalar& rhs ) noexcept(
-				noexcept( Derived( lhs.value / rhs ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value / rhs ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const Scalar& b ) {
+					static_cast<typename Derived::value_type>( a / b );
+				}
 			{
-				return Derived( lhs.value / rhs );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value / rhs ) );
 			}
 			friend constexpr Derived& operator*=( Derived& lhs, const Scalar& rhs ) noexcept(
 				noexcept( lhs.value *= rhs )
 			)
+				requires requires( typename Derived::value_type& a, const Scalar& b ) { a *= b; }
 			{
 				lhs.value *= rhs;
 				return lhs;
@@ -43,6 +53,7 @@ namespace mclo::strong_type
 			friend constexpr Derived& operator/=( Derived& lhs, const Scalar& rhs ) noexcept(
 				noexcept( lhs.value /= rhs )
 			)
+				requires requires( typename Derived::value_type& a, const Scalar& b ) { a /= b; }
 			{
 				lhs.value /= rhs;
 				return lhs;

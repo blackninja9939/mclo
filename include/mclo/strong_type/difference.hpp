@@ -16,6 +16,9 @@ namespace mclo::strong_type
 			[[nodiscard]] friend constexpr Difference operator-( const Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( Difference( lhs.value - rhs.value ) )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					Difference( a - b );
+				}
 			{
 				return Difference( lhs.value - rhs.value );
 			}

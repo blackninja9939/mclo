@@ -4,6 +4,7 @@
 
 #include "mclo/platform/cpp_feature_compat.hpp"
 
+#include <concepts>
 #include <cstddef>
 #include <functional>
 
@@ -23,13 +24,16 @@ namespace mclo::strong_type
 namespace std
 {
 	template <typename Wrapped, typename Tag, typename... Mixins>
-		requires mclo::strong_type::
-			has_mixin<mclo::strong_type::type<Wrapped, Tag, Mixins...>, mclo::strong_type::hashable>
-		struct hash<mclo::strong_type::type<Wrapped, Tag, Mixins...>>
+		requires( mclo::strong_type::
+					  has_mixin<mclo::strong_type::type<Wrapped, Tag, Mixins...>, mclo::strong_type::hashable>
+				  && requires( const Wrapped& value ) {
+						 { std::hash<Wrapped>{}( value ) } -> std::convertible_to<std::size_t>;
+					 } )
+	struct hash<mclo::strong_type::type<Wrapped, Tag, Mixins...>>
 	{
-		MCLO_STATIC_CALL_OPERATOR std::size_t operator()(
+		[[nodiscard]] MCLO_STATIC_CALL_OPERATOR std::size_t operator()(
 			const mclo::strong_type::type<Wrapped, Tag, Mixins...>& object
-		) MCLO_CONST_CALL_OPERATOR noexcept
+		) MCLO_CONST_CALL_OPERATOR noexcept( noexcept( std::hash<Wrapped>{}( object.value ) ) )
 		{
 			return std::hash<Wrapped>{}( object.value );
 		}

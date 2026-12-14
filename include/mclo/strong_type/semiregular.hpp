@@ -11,7 +11,7 @@ namespace mclo::strong_type
 	struct semiregular : default_initialized
 	{
 		template <typename Derived>
-		struct mixin
+		struct mixin : default_initialized::mixin<Derived>
 		{
 		};
 	};

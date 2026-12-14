@@ -7,6 +7,7 @@
 #include "mclo/platform/attributes.hpp"
 
 #include <limits>
+#include <type_traits>
 
 namespace mclo::strong_type
 {
@@ -17,14 +18,18 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator+( const Derived& lhs, const Derived& rhs ) noexcept(
-				noexcept( Derived( lhs.value + rhs.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value + rhs.value ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					static_cast<typename Derived::value_type>( a + b );
+				}
 			{
-				return Derived( lhs.value + rhs.value );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value + rhs.value ) );
 			}
 			friend constexpr Derived& operator+=( Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( lhs.value += rhs.value )
 			)
+				requires requires( typename Derived::value_type& a, const typename Derived::value_type& b ) { a += b; }
 			{
 				lhs.value += rhs.value;
 				return lhs;
@@ -39,14 +44,18 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator-( const Derived& lhs, const Derived& rhs ) noexcept(
-				noexcept( Derived( lhs.value - rhs.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value - rhs.value ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					static_cast<typename Derived::value_type>( a - b );
+				}
 			{
-				return Derived( lhs.value - rhs.value );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value - rhs.value ) );
 			}
 			friend constexpr Derived& operator-=( Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( lhs.value -= rhs.value )
 			)
+				requires requires( typename Derived::value_type& a, const typename Derived::value_type& b ) { a -= b; }
 			{
 				lhs.value -= rhs.value;
 				return lhs;
@@ -61,14 +70,18 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator*( const Derived& lhs, const Derived& rhs ) noexcept(
-				noexcept( Derived( lhs.value * rhs.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value * rhs.value ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					static_cast<typename Derived::value_type>( a * b );
+				}
 			{
-				return Derived( lhs.value * rhs.value );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value * rhs.value ) );
 			}
 			friend constexpr Derived& operator*=( Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( lhs.value *= rhs.value )
 			)
+				requires requires( typename Derived::value_type& a, const typename Derived::value_type& b ) { a *= b; }
 			{
 				lhs.value *= rhs.value;
 				return lhs;
@@ -83,14 +96,18 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator/( const Derived& lhs, const Derived& rhs ) noexcept(
-				noexcept( Derived( lhs.value / rhs.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value / rhs.value ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					static_cast<typename Derived::value_type>( a / b );
+				}
 			{
-				return Derived( lhs.value / rhs.value );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value / rhs.value ) );
 			}
 			friend constexpr Derived& operator/=( Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( lhs.value /= rhs.value )
 			)
+				requires requires( typename Derived::value_type& a, const typename Derived::value_type& b ) { a /= b; }
 			{
 				lhs.value /= rhs.value;
 				return lhs;
@@ -105,17 +122,39 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator%( const Derived& lhs, const Derived& rhs ) noexcept(
-				noexcept( Derived( lhs.value % rhs.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( lhs.value % rhs.value ) ) )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					static_cast<typename Derived::value_type>( a % b );
+				}
 			{
-				return Derived( lhs.value % rhs.value );
+				return Derived( static_cast<typename Derived::value_type>( lhs.value % rhs.value ) );
 			}
 			friend constexpr Derived& operator%=( Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( lhs.value %= rhs.value )
 			)
+				requires requires( typename Derived::value_type& a, const typename Derived::value_type& b ) { a %= b; }
 			{
 				lhs.value %= rhs.value;
 				return lhs;
+			}
+		};
+	};
+
+	/// @brief Mixin that adds unary plus (unary operator+).
+	struct unary_plus
+	{
+		template <typename Derived>
+		struct mixin
+		{
+			[[nodiscard]] friend constexpr Derived operator+( const Derived& self ) noexcept(
+				noexcept( Derived( static_cast<typename Derived::value_type>( +self.value ) ) )
+			)
+				requires requires( const typename Derived::value_type& v ) {
+					static_cast<typename Derived::value_type>( +v );
+				}
+			{
+				return Derived( static_cast<typename Derived::value_type>( +self.value ) );
 			}
 		};
 	};
@@ -127,10 +166,13 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] friend constexpr Derived operator-( const Derived& self ) noexcept(
-				noexcept( Derived( -self.value ) )
+				noexcept( Derived( static_cast<typename Derived::value_type>( -self.value ) ) )
 			)
+				requires requires( const typename Derived::value_type& v ) {
+					static_cast<typename Derived::value_type>( -v );
+				}
 			{
-				return Derived( -self.value );
+				return Derived( static_cast<typename Derived::value_type>( -self.value ) );
 			}
 		};
 	};
@@ -144,6 +186,7 @@ namespace mclo::strong_type
 										multipliable::mixin<Derived>,
 										dividable::mixin<Derived>,
 										modulable::mixin<Derived>,
+										unary_plus::mixin<Derived>,
 										negatable::mixin<Derived>,
 										incrementable::mixin<Derived>,
 										decrementable::mixin<Derived>
@@ -161,39 +204,39 @@ namespace std
 	{
 		using st = mclo::strong_type::type<Wrapped, Tag, Mixins...>;
 
-		[[nodiscard]] static constexpr st min() noexcept
+		[[nodiscard]] static constexpr st min() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::min() );
 		}
-		[[nodiscard]] static constexpr st lowest() noexcept
+		[[nodiscard]] static constexpr st lowest() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::lowest() );
 		}
-		[[nodiscard]] static constexpr st max() noexcept
+		[[nodiscard]] static constexpr st max() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::max() );
 		}
-		[[nodiscard]] static constexpr st epsilon() noexcept
+		[[nodiscard]] static constexpr st epsilon() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::epsilon() );
 		}
-		[[nodiscard]] static constexpr st round_error() noexcept
+		[[nodiscard]] static constexpr st round_error() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::round_error() );
 		}
-		[[nodiscard]] static constexpr st infinity() noexcept
+		[[nodiscard]] static constexpr st infinity() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::infinity() );
 		}
-		[[nodiscard]] static constexpr st quiet_NaN() noexcept
+		[[nodiscard]] static constexpr st quiet_NaN() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::quiet_NaN() );
 		}
-		[[nodiscard]] static constexpr st signaling_NaN() noexcept
+		[[nodiscard]] static constexpr st signaling_NaN() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::signaling_NaN() );
 		}
-		[[nodiscard]] static constexpr st denorm_min() noexcept
+		[[nodiscard]] static constexpr st denorm_min() noexcept( is_nothrow_move_constructible_v<Wrapped> )
 		{
 			return st( numeric_limits<Wrapped>::denorm_min() );
 		}

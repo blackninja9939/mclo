@@ -30,8 +30,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <forward_list>
 #include <functional>
 #include <limits>
@@ -40,6 +42,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace
@@ -115,7 +118,7 @@ static_assert( std::is_default_constructible_v<default_int> );
 static_assert( std::is_trivially_default_constructible_v<default_int> );
 static_assert( sizeof( default_int ) == sizeof( int ) );
 
-TEST_CASE( "strong_type default_initialized value initialises the underlying", "[strong_type]" )
+TEST_CASE( "strong_type default_initialized enables default construction and value initialisation", "[strong_type]" )
 {
 	const default_int object{};
 	CHECK( object.value == 0 );
@@ -149,6 +152,23 @@ using immovable_string = mclo::strong_type::
 
 static_assert( !std::is_copy_constructible_v<immovable_string> );
 static_assert( !std::is_move_constructible_v<immovable_string> );
+static_assert( !std::is_swappable_v<immovable_string> );
+
+using move_only_uptr = mclo::strong_type::type<std::unique_ptr<int>, struct move_only_uptr_tag>;
+static_assert( !std::is_constructible_v<move_only_uptr, const std::unique_ptr<int>&> );
+static_assert( std::is_constructible_v<move_only_uptr, std::unique_ptr<int>&&> );
+
+using immovable_atomic =
+	mclo::strong_type::type<std::atomic<int>, struct immovable_atomic_tag, mclo::strong_type::immovable>;
+
+TEST_CASE( "strong_type std::in_place constructor constructs multi-arg and immovable values in place", "[strong_type]" )
+{
+	const string_type repeated{ std::in_place, 4u, 'x' };
+	const immovable_atomic counter{ std::in_place, 42 };
+
+	CHECK( repeated.value == "xxxx" );
+	CHECK( counter.value.load() == 42 );
+}
 
 // --- Swap ---------------------------------------------------------------------------------------
 
@@ -170,6 +190,23 @@ using convertible_int = mclo::strong_type::type<int, struct convertible_tag, mcl
 
 static_assert( std::is_convertible_v<convertible_int, int> );
 static_assert( std::is_nothrow_convertible_v<convertible_int, const int&> );
+static_assert( std::is_convertible_v<convertible_int&, int&> );
+static_assert( !std::is_convertible_v<convertible_int&&, int&> );
+
+using convertible_string =
+	mclo::strong_type::type<std::string, struct convertible_string_tag, mclo::strong_type::implicitly_convertible>;
+static_assert( std::is_convertible_v<convertible_string&&, std::string&&> );
+
+TEST_CASE( "strong_type implicitly_convertible moves out of rvalues", "[strong_type]" )
+{
+	convertible_string object{ std::string{ "move me without copying" } };
+	const char* const original_data = object.value.data();
+
+	const std::string moved = std::move( object );
+
+	CHECK( moved == "move me without copying" );
+	CHECK( moved.data() == original_data );
+}
 
 TEST_CASE( "strong_type implicitly_convertible converts to the underlying", "[strong_type]" )
 {
@@ -892,4 +929,103 @@ static_assert( !mclo::strong_type::has_mixin<plain_int, squarable> );
 TEST_CASE( "strong_type supports user-defined mixins", "[strong_type]" )
 {
 	CHECK( squared{ 7 }.square() == 49 );
+}
+
+// --- Composition, narrow integers, and SFINAE checks --------------------------------------------
+
+using regular_ordered_int =
+	mclo::strong_type::type<int, struct regular_ordered_tag, mclo::strong_type::regular, mclo::strong_type::ordered>;
+static_assert( zero_overhead<regular_ordered_int, int> );
+static_assert( std::regular<regular_ordered_int> );
+static_assert( std::totally_ordered<regular_ordered_int> );
+static_assert( mclo::strong_type::has_mixin<regular_ordered_int, mclo::strong_type::default_initialized> );
+static_assert( mclo::strong_type::has_mixin<semiregular_string, mclo::strong_type::default_initialized> );
+
+using byte_arithmetic = mclo::strong_type::type<
+	std::uint8_t,
+	struct byte_arithmetic_tag,
+	mclo::strong_type::arithmetic,
+	mclo::strong_type::bitwise,
+	mclo::strong_type::scalable_with<std::uint8_t>>;
+using signed_short_arithmetic =
+	mclo::strong_type::type<std::int16_t, struct signed_short_tag, mclo::strong_type::arithmetic>;
+using float_arithmetic = mclo::strong_type::type<double, struct float_arithmetic_tag, mclo::strong_type::arithmetic>;
+
+namespace
+{
+	template <typename T>
+	concept can_mod = requires( T a, T b ) { a % b; };
+
+	template <typename T, typename Shift>
+	concept can_shift_left = requires( T a, Shift s ) { a << s; };
+}
+
+static_assert( !can_mod<float_arithmetic> );
+static_assert( !can_shift_left<bits, bool> );
+static_assert( !can_shift_left<bits, char> );
+static_assert( !std::invocable<int_adder, std::string, std::string> );
+static_assert( std::invocable<counter_fn&, int> );
+static_assert( !std::invocable<const counter_fn&, int> );
+static_assert( noexcept( std::declval<const indexed_array&>()[ 0 ] ) );
+static_assert( noexcept( *std::declval<const int_pointer&>() ) );
+static_assert( noexcept( std::declval<const int_pointer&>().operator->() ) );
+
+namespace
+{
+	struct non_hashable_value
+	{
+		int x = 0;
+	};
+}
+using non_hashable_strong =
+	mclo::strong_type::type<non_hashable_value, struct non_hashable_tag, mclo::strong_type::hashable>;
+static_assert( !std_hashable<non_hashable_strong> );
+
+TEST_CASE( "strong_type regular combined with ordered compares without ambiguity", "[strong_type]" )
+{
+	const regular_ordered_int a{ 2 };
+	const regular_ordered_int b{ 5 };
+
+	CHECK( a == regular_ordered_int{ 2 } );
+	CHECK( a != b );
+	CHECK( a < b );
+	CHECK( b > a );
+}
+
+TEST_CASE(
+	"strong_type narrow integers, arithmetic unary plus bitwise and scaling, compile cleanly without promotion "
+	"warnings",
+	"[strong_type]"
+)
+{
+	const byte_arithmetic a{ std::uint8_t{ 10 } };
+	const byte_arithmetic b{ std::uint8_t{ 3 } };
+
+	CHECK( ( +a ).value == 10 );
+	CHECK( ( a + b ).value == 13 );
+	CHECK( ( a - b ).value == 7 );
+	CHECK( ( a * b ).value == 30 );
+	CHECK( ( a / b ).value == 3 );
+	CHECK( ( a % b ).value == 1 );
+	CHECK( ( a & b ).value == 2 );
+	CHECK( ( a | b ).value == 11 );
+	CHECK( ( a ^ b ).value == 9 );
+	CHECK( ( ~a ).value == static_cast<std::uint8_t>( ~std::uint8_t{ 10 } ) );
+	CHECK( ( a << 1 ).value == 20 );
+	CHECK( ( a >> 1 ).value == 5 );
+	CHECK( ( a * std::uint8_t{ 2 } ).value == 20 );
+	CHECK( ( std::uint8_t{ 2 } * a ).value == 20 );
+
+	const signed_short_arithmetic s{ std::int16_t{ 15 } };
+	CHECK( ( +s ).value == 15 );
+	CHECK( ( -s ).value == -15 );
+}
+
+TEST_CASE( "strong_type range wrapping non-sized forward_list exposes empty()", "[strong_type]" )
+{
+	const int_list empty_list{ std::forward_list<int>{} };
+	const int_list populated_list{ std::forward_list<int>{ 1, 2 } };
+
+	CHECK( empty_list.empty() );
+	CHECK_FALSE( populated_list.empty() );
 }

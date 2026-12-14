@@ -10,8 +10,8 @@ namespace mclo::strong_type
 	/// std::ranges::end on the wrapped value, so the strong type itself models a range usable in range-for loops and
 	/// the standard ranges algorithms. Each accessor is constrained on the wrapped value being a range, so the strong
 	/// type models std::ranges::range exactly when the underlying value does. When the wrapped value is a
-	/// std::ranges::sized_range, size() and empty() are additionally provided, dispatching to std::ranges::size and
-	/// std::ranges::empty.
+	/// std::ranges::sized_range, size() is additionally provided, and empty() is provided whenever std::ranges::empty
+	/// is valid on the wrapped value.
 	struct range
 	{
 		template <typename Derived>
@@ -49,6 +49,14 @@ namespace mclo::strong_type
 				return std::ranges::end( static_cast<const Derived&>( *this ).value );
 			}
 
+			[[nodiscard]] constexpr auto size() noexcept(
+				noexcept( std::ranges::size( std::declval<typename Derived::value_type&>() ) )
+			)
+				requires std::ranges::sized_range<typename Derived::value_type>
+			{
+				return std::ranges::size( static_cast<Derived&>( *this ).value );
+			}
+
 			[[nodiscard]] constexpr auto size() const noexcept(
 				noexcept( std::ranges::size( std::declval<const typename Derived::value_type&>() ) )
 			)
@@ -57,10 +65,18 @@ namespace mclo::strong_type
 				return std::ranges::size( static_cast<const Derived&>( *this ).value );
 			}
 
+			[[nodiscard]] constexpr bool empty() noexcept(
+				noexcept( std::ranges::empty( std::declval<typename Derived::value_type&>() ) )
+			)
+				requires requires( typename Derived::value_type& r ) { std::ranges::empty( r ); }
+			{
+				return std::ranges::empty( static_cast<Derived&>( *this ).value );
+			}
+
 			[[nodiscard]] constexpr bool empty() const noexcept(
 				noexcept( std::ranges::empty( std::declval<const typename Derived::value_type&>() ) )
 			)
-				requires std::ranges::sized_range<const typename Derived::value_type>
+				requires requires( const typename Derived::value_type& r ) { std::ranges::empty( r ); }
 			{
 				return std::ranges::empty( static_cast<const Derived&>( *this ).value );
 			}

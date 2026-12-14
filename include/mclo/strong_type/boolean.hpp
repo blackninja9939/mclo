@@ -11,8 +11,9 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] constexpr explicit operator bool() const noexcept(
-				noexcept( static_cast<bool>( std::declval<const Derived&>().value ) )
+				noexcept( static_cast<bool>( std::declval<const typename Derived::value_type&>() ) )
 			)
+				requires requires( const typename Derived::value_type& v ) { static_cast<bool>( v ); }
 			{
 				return static_cast<bool>( static_cast<const Derived&>( *this ).value );
 			}

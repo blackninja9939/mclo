@@ -13,6 +13,7 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			template <typename CharT, typename Traits>
+				requires requires( std::basic_istream<CharT, Traits>& is, typename Derived::value_type& v ) { is >> v; }
 			friend std::basic_istream<CharT, Traits>& operator>>(
 				std::basic_istream<CharT, Traits>& is, Derived& object
 			)
@@ -29,6 +30,9 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			template <typename CharT, typename Traits>
+				requires requires( std::basic_ostream<CharT, Traits>& os, const typename Derived::value_type& v ) {
+					os << v;
+				}
 			friend std::basic_ostream<CharT, Traits>& operator<<(
 				std::basic_ostream<CharT, Traits>& os, const Derived& object
 			)

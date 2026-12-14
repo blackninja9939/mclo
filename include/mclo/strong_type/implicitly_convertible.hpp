@@ -6,19 +6,28 @@ namespace mclo::strong_type
 {
 	/// @brief Mixin that adds an implicit conversion to the underlying value_type.
 	/// @details By default a strong type only exposes its value via the public value member. This mixin opts back
-	/// into the implicit conversion of the wrapped value, trading type safety for convenience.
+	/// into the implicit conversion of the wrapped value, trading type safety for convenience. Reference qualifiers
+	/// prevent binding a non-const lvalue reference to a temporary and allow moving from rvalues.
 	struct implicitly_convertible
 	{
 		template <typename Derived>
 		struct mixin
 		{
-			[[nodiscard]] constexpr operator const auto &() const noexcept
+			[[nodiscard]] constexpr operator const auto&() const& noexcept
 			{
 				return static_cast<const Derived&>( *this ).value;
 			}
-			[[nodiscard]] constexpr operator auto &() noexcept
+			[[nodiscard]] constexpr operator auto&() & noexcept
 			{
 				return static_cast<Derived&>( *this ).value;
+			}
+			[[nodiscard]] constexpr operator auto&&() && noexcept
+			{
+				return std::move( static_cast<Derived&>( *this ).value );
+			}
+			[[nodiscard]] constexpr operator const auto&&() const&& noexcept
+			{
+				return std::move( static_cast<const Derived&>( *this ).value );
 			}
 		};
 	};
@@ -34,8 +43,9 @@ namespace mclo::strong_type
 		struct mixin
 		{
 			[[nodiscard]] constexpr operator Target() const noexcept(
-				noexcept( static_cast<Target>( std::declval<const Derived&>().value ) )
+				noexcept( static_cast<Target>( std::declval<const typename Derived::value_type&>() ) )
 			)
+				requires requires( const typename Derived::value_type& v ) { static_cast<Target>( v ); }
 			{
 				return static_cast<Target>( static_cast<const Derived&>( *this ).value );
 			}

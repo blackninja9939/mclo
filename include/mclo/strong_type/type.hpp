@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mclo/strong_type/default_initialized.hpp"
+#include "mclo/strong_type/immovable.hpp"
 #include "mclo/strong_type/semiregular.hpp"
 
 #include "mclo/platform/attributes.hpp"
@@ -39,8 +40,9 @@ namespace mclo::strong_type
 	/// @endcode
 	///
 	/// Behaviour is added by listing mixins after the tag. For most value-like types the @c semiregular and @c regular
-	/// bundles are sensible defaults: @c semiregular adds default construction (value initialising the underlying), and
-	/// @c regular additionally adds equality so the type behaves like a normal value:
+	/// bundles are sensible defaults: @c semiregular adds default construction (preserving triviality when the
+	/// underlying type is trivially default constructible), and @c regular additionally adds equality so the type
+	/// behaves like a normal value:
 	/// @code
 	/// using name = mclo::strong_type::type<std::string, struct name_tag, mclo::strong_type::regular>;
 	/// using handle = mclo::strong_type::type<int, struct handle_tag, mclo::strong_type::semiregular,
@@ -102,17 +104,28 @@ namespace mclo::strong_type
 		= default;
 
 		constexpr explicit type( const value_type& raw ) noexcept( std::is_nothrow_copy_constructible_v<value_type> )
+			requires( std::is_copy_constructible_v<value_type> )
 			: value( raw )
 		{
 		}
 
 		constexpr explicit type( value_type&& raw ) noexcept( std::is_nothrow_move_constructible_v<value_type> )
+			requires( std::is_move_constructible_v<value_type> )
 			: value( std::move( raw ) )
 		{
 		}
 
+		template <typename... Args>
+			requires( std::constructible_from<value_type, Args...> )
+		constexpr explicit type(
+			std::in_place_t, Args&&... args
+		) noexcept( std::is_nothrow_constructible_v<value_type, Args...> )
+			: value( std::forward<Args>( args )... )
+		{
+		}
+
 		friend constexpr void swap( type& lhs, type& rhs ) noexcept( std::is_nothrow_swappable_v<value_type> )
-			requires( std::is_swappable_v<value_type> )
+			requires( std::is_swappable_v<value_type> && !detail::contains_mixin<immovable, Mixins...> )
 		{
 			using std::swap;
 			swap( lhs.value, rhs.value );

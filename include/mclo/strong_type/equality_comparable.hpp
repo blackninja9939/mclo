@@ -1,5 +1,7 @@
 #pragma once
 
+#include <concepts>
+
 namespace mclo::strong_type
 {
 	/// @brief Mixin that adds homogeneous equality comparison (== and !=).
@@ -11,6 +13,9 @@ namespace mclo::strong_type
 			[[nodiscard]] friend constexpr bool operator==( const Derived& lhs, const Derived& rhs ) noexcept(
 				noexcept( lhs.value == rhs.value )
 			)
+				requires requires( const typename Derived::value_type& a, const typename Derived::value_type& b ) {
+					{ a == b } -> std::convertible_to<bool>;
+				}
 			{
 				return lhs.value == rhs.value;
 			}
@@ -32,6 +37,9 @@ namespace mclo::strong_type
 			[[nodiscard]] friend constexpr bool operator==( const Derived& lhs, const T& rhs ) noexcept(
 				noexcept( lhs.value == rhs )
 			)
+				requires requires( const typename Derived::value_type& a, const T& b ) {
+					{ a == b } -> std::convertible_to<bool>;
+				}
 			{
 				return lhs.value == rhs;
 			}
