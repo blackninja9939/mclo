@@ -2,6 +2,7 @@
 
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/arch_detection.hpp"
+#include "mclo/platform/attributes.hpp"
 #include "mclo/platform/compiler_detection.hpp"
 
 #include <atomic>
@@ -11,7 +12,7 @@
 
 /// @brief Defined to @c 1 when the platform provides a native 128-bit atomic compare exchange (x86-64 and ARM64),
 /// and @c 0 otherwise.
-#if defined( MCLO_ARCH_X86 ) || defined( MCLO_ARCH_ARM )
+#if ( defined( MCLO_ARCH_X86 ) || defined( MCLO_ARCH_ARM ) ) && defined( MCLO_ARCH_64BIT )
 #define MCLO_HAS_ATOMIC128 1
 #else
 #define MCLO_HAS_ATOMIC128 0
@@ -20,10 +21,10 @@
 // On x86-64 the 128-bit atomic lowers to the cmpxchg16b instruction which the build does not enable globally, so
 // request it per-function to keep the operation inline rather than emitting a libatomic call. ARM64 lowers to
 // ldaxp/stlxp (or casp with LSE) without any extra target feature.
-#if defined( MCLO_COMPILER_GCC_COMPATIBLE ) && defined( MCLO_ARCH_X86 )
-#define MCLO_ATOMIC128_TARGET [[gnu::target( "cx16" )]]
+#if defined( MCLO_ARCH_X86 ) && defined( MCLO_ARCH_64BIT )
+#define MCLO_DETAIL_ATOMIC128_TARGET MCLO_TARGET_FEATURE( "cx16" )
 #else
-#define MCLO_ATOMIC128_TARGET
+#define MCLO_DETAIL_ATOMIC128_TARGET
 #endif
 
 #if MCLO_HAS_ATOMIC128 && defined( MCLO_COMPILER_MSVC )
@@ -34,14 +35,10 @@ namespace mclo
 {
 	namespace detail
 	{
-		struct alignas( 16 ) storage128
-		{
-			std::uint64_t m_low;
-			std::uint64_t m_high;
-		};
+#if defined( MCLO_COMPILER_GCC_COMPATIBLE ) && MCLO_HAS_ATOMIC128
+		__extension__ using storage128 = unsigned __int128;
 		static_assert( sizeof( storage128 ) == 16 );
 
-#if defined( MCLO_COMPILER_GCC_COMPATIBLE )
 		[[nodiscard]] constexpr int to_builtin_memory_order( const std::memory_order order ) noexcept
 		{
 			switch ( order )
@@ -62,9 +59,16 @@ namespace mclo
 					MCLO_UNREACHABLE( "Invalid memory order" );
 			}
 		}
+#else
+		struct alignas( 16 ) storage128
+		{
+			std::uint64_t m_low = 0;
+			std::uint64_t m_high = 0;
+		};
+		static_assert( sizeof( storage128 ) == 16 );
 #endif
 
-#if defined( MCLO_COMPILER_MSVC )
+#if defined( MCLO_COMPILER_MSVC ) && MCLO_HAS_ATOMIC128
 		[[nodiscard]] constexpr std::memory_order strongest_memory_order(
 			const std::memory_order success, const std::memory_order failure
 		) noexcept
@@ -141,6 +145,8 @@ namespace mclo
 	/// allows pairing a pointer with a 64 bit counter without risking ABA on the counter, which is the basis for the
 	/// lock-free @c atomic_shared_ptr.
 	/// @tparam T A trivially copyable type that is exactly 16 bytes wide.
+	/// @warning Compare-exchange operations compare all 16 bytes bitwise, including any padding bytes within @p T.
+	/// Prefer types without padding or zero-initialise padding before passing values to @c compare_exchange_*.
 	template <typename T>
 	class atomic128
 	{
@@ -159,7 +165,7 @@ namespace mclo
 		static constexpr bool is_always_lock_free = true;
 
 		/// @brief Constructs the atomic holding a value-initialised (all bytes zero) value.
-		atomic128() noexcept = default;
+		constexpr atomic128() noexcept = default;
 
 		/// @brief Constructs the atomic holding @p desired.
 		/// @param desired The initial value.
@@ -218,12 +224,17 @@ namespace mclo
 		/// @param expected The value expected to be found; on failure it is updated with the actual current value.
 		/// @param desired The value to store if the comparison succeeds.
 		/// @param success The memory order to use if the comparison succeeds.
-		/// @param failure The memory order to use if the comparison fails, must not be stronger than @p success.
+		/// @param failure The memory order to use if the comparison fails, must not be @c memory_order_release or
+		/// @c memory_order_acq_rel.
 		/// @return @c true if the value was exchanged, @c false otherwise.
 		bool compare_exchange_strong(
 			T& expected, const T desired, const std::memory_order success, const std::memory_order failure
 		) noexcept
 		{
+			MCLO_DEBUG_ASSERT(
+				failure != std::memory_order_release && failure != std::memory_order_acq_rel,
+				"Invalid failure memory order for atomic compare exchange"
+			);
 			detail::storage128 expected_storage = std::bit_cast<detail::storage128>( expected );
 			const bool succeeded = compare_exchange_storage(
 				expected_storage, std::bit_cast<detail::storage128>( desired ), success, failure
@@ -252,7 +263,8 @@ namespace mclo
 		/// @param expected The value expected to be found; on failure it is updated with the actual current value.
 		/// @param desired The value to store if the comparison succeeds.
 		/// @param success The memory order to use if the comparison succeeds.
-		/// @param failure The memory order to use if the comparison fails, must not be stronger than @p success.
+		/// @param failure The memory order to use if the comparison fails, must not be @c memory_order_release or
+		/// @c memory_order_acq_rel.
 		/// @return @c true if the value was exchanged, @c false otherwise.
 		bool compare_exchange_weak(
 			T& expected, const T desired, const std::memory_order success, const std::memory_order failure
@@ -287,71 +299,65 @@ namespace mclo
 			}
 		}
 
-		[[nodiscard]] detail::storage128* platform_storage() const noexcept
-		{
-			return const_cast<detail::storage128*>( &m_storage );
-		}
-
-		MCLO_ATOMIC128_TARGET [[nodiscard]] detail::storage128 load_storage(
+		MCLO_DETAIL_ATOMIC128_TARGET [[nodiscard]] detail::storage128 load_storage(
 			const std::memory_order order
 		) const noexcept
 		{
-#ifdef MCLO_COMPILER_MSVC
-			detail::storage128 expected{ 0, 0 };
+#if defined( MCLO_COMPILER_MSVC ) || defined( MCLO_ARCH_X86 )
+			detail::storage128 expected{};
 			// A compare against zero never modifies the storage, it just reads the current value into expected.
-			( void )detail::atomic128_compare_exchange(
-				platform_storage(), detail::storage128{ 0, 0 }, &expected, order
-			);
+			// On x86-64 GCC/Clang, using CAS directly guarantees inline cmpxchg16b without linking libatomic.
+			( void )compare_exchange_storage( expected, detail::storage128{}, order, order );
 			return expected;
 #else
-			return __atomic_load_n( platform_storage(), detail::to_builtin_memory_order( order ) );
+			return __atomic_load_n( &m_storage, detail::to_builtin_memory_order( order ) );
 #endif
 		}
 
-		MCLO_ATOMIC128_TARGET void store_storage(
+		MCLO_DETAIL_ATOMIC128_TARGET void store_storage(
 			const detail::storage128 desired, const std::memory_order order
 		) noexcept
 		{
-#ifdef MCLO_COMPILER_MSVC
+#if defined( MCLO_COMPILER_MSVC ) || defined( MCLO_ARCH_X86 )
 			detail::storage128 expected = load_storage( std::memory_order_relaxed );
 			while ( !compare_exchange_storage( expected, desired, order, std::memory_order_relaxed ) )
 			{
 			}
 #else
-			__atomic_store_n( platform_storage(), desired, detail::to_builtin_memory_order( order ) );
+			__atomic_store_n( &m_storage, desired, detail::to_builtin_memory_order( order ) );
 #endif
 		}
 
-		MCLO_ATOMIC128_TARGET [[nodiscard]] detail::storage128 exchange_storage(
+		MCLO_DETAIL_ATOMIC128_TARGET [[nodiscard]] detail::storage128 exchange_storage(
 			const detail::storage128 desired, const std::memory_order order
 		) noexcept
 		{
-#ifdef MCLO_COMPILER_MSVC
+#if defined( MCLO_COMPILER_MSVC ) || defined( MCLO_ARCH_X86 )
 			detail::storage128 expected = load_storage( std::memory_order_relaxed );
 			while ( !compare_exchange_storage( expected, desired, order, std::memory_order_relaxed ) )
 			{
 			}
 			return expected;
 #else
-			return __atomic_exchange_n( platform_storage(), desired, detail::to_builtin_memory_order( order ) );
+			return __atomic_exchange_n( &m_storage, desired, detail::to_builtin_memory_order( order ) );
 #endif
 		}
 
-		MCLO_ATOMIC128_TARGET bool compare_exchange_storage(
+		MCLO_DETAIL_ATOMIC128_TARGET bool compare_exchange_storage(
 			detail::storage128& expected,
 			const detail::storage128 desired,
 			const std::memory_order success,
 			const std::memory_order failure
-		) noexcept
+		) const noexcept
 		{
 #ifdef MCLO_COMPILER_MSVC
 			return detail::atomic128_compare_exchange(
-					   platform_storage(), desired, &expected, detail::strongest_memory_order( success, failure )
+					   &m_storage, desired, &expected, detail::strongest_memory_order( success, failure )
 				   )
 				!= 0;
 #else
 			return __atomic_compare_exchange_n(
-				platform_storage(),
+				&m_storage,
 				&expected,
 				desired,
 				false,
@@ -361,6 +367,8 @@ namespace mclo
 #endif
 		}
 
-		detail::storage128 m_storage{ 0, 0 };
+		alignas( 16 ) mutable detail::storage128 m_storage{};
 	};
 }
+
+#undef MCLO_DETAIL_ATOMIC128_TARGET

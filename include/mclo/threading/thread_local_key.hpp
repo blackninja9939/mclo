@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cinttypes>
-
 #include "mclo/platform/os_detection.hpp"
+
+#include <cstdint>
 
 #ifndef MCLO_OS_WINDOWS
 #include <pthread.h>
@@ -27,6 +27,7 @@ namespace mclo
 		using native_handle_type = pthread_key_t;
 #endif
 		/// @brief Allocates a new thread-local storage slot.
+		/// @throws std::bad_alloc if no thread-local storage slots are available.
 		thread_local_key();
 
 		/// @brief Releases the thread-local storage slot.
@@ -39,15 +40,16 @@ namespace mclo
 
 		/// @brief Sets the value stored for the calling thread.
 		/// @param value The pointer to store for the current thread.
+		/// @throws std::bad_alloc if the platform fails to allocate backing storage for the slot.
 		void set( void* value );
 
 		/// @brief Retrieves the value stored for the calling thread.
 		/// @return The pointer previously stored by this thread, or @c nullptr if none has been set.
-		void* get() const noexcept;
+		[[nodiscard]] void* get() const noexcept;
 
 		/// @brief Returns the underlying platform-specific handle for the storage slot.
 		/// @return The native TLS handle.
-		native_handle_type native_handle() const noexcept
+		[[nodiscard]] native_handle_type native_handle() const noexcept
 		{
 			return m_key;
 		}

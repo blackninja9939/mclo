@@ -3,6 +3,22 @@
 #ifdef MCLO_OS_WINDOWS
 #include "mclo/platform/windows_wrapper.hpp"
 
+#include <cstdlib>
+#include <type_traits>
+
+namespace
+{
+	[[nodiscard]] PCONDITION_VARIABLE to_native_cond_var( std::byte* const buffer ) noexcept
+	{
+		return reinterpret_cast<PCONDITION_VARIABLE>( buffer );
+	}
+
+	[[nodiscard]] PSRWLOCK to_native_lock( std::byte* const buffer ) noexcept
+	{
+		return reinterpret_cast<PSRWLOCK>( buffer );
+	}
+}
+
 namespace mclo
 {
 	static_assert(
@@ -12,17 +28,14 @@ namespace mclo
 		alignof( CONDITION_VARIABLE ) == alignof( mclo::condition_variable ), "CONDITION_VARIABLE alignment mismatch"
 	);
 
-#define CAST_COND_VAR reinterpret_cast<PCONDITION_VARIABLE>( &m_buffer )
-#define CAST_LOCK( BUFF ) reinterpret_cast<PSRWLOCK>( BUFF )
-
 	void condition_variable::notify_one() noexcept
 	{
-		WakeConditionVariable( CAST_COND_VAR );
+		WakeConditionVariable( to_native_cond_var( m_buffer ) );
 	}
 
 	void condition_variable::notify_all() noexcept
 	{
-		WakeAllConditionVariable( CAST_COND_VAR );
+		WakeAllConditionVariable( to_native_cond_var( m_buffer ) );
 	}
 
 	void condition_variable::wait( std::unique_lock<mclo::mutex>& lock )
@@ -37,10 +50,19 @@ namespace mclo
 	bool condition_variable::wait_for_ms( std::unique_lock<mclo::mutex>& lock, unsigned long ms )
 	{
 		static_assert( std::is_same_v<unsigned long, DWORD>, "DWORD must be the same as unsigned long" );
-		return SleepConditionVariableSRW( CAST_COND_VAR, CAST_LOCK( &lock.mutex()->m_buffer ), ms, 0 ) != 0;
+		if ( SleepConditionVariableSRW(
+				 to_native_cond_var( m_buffer ), to_native_lock( lock.mutex()->m_buffer ), ms, 0
+			 )
+			 != 0 )
+		{
+			return true;
+		}
+		MCLO_DEBUG_ASSERT(
+			ms == INFINITE || GetLastError() == ERROR_TIMEOUT,
+			"SleepConditionVariableSRW failed with unexpected error",
+			last_error_code()
+		);
+		return false;
 	}
-
-#undef CAST_COND_VAR
-#undef CAST_LOCK
 }
 #endif

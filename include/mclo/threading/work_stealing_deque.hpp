@@ -1,34 +1,51 @@
 #pragma once
 
+#include "mclo/numeric/align.hpp"
+#include "mclo/platform/warnings.hpp"
+
+#include <algorithm>
 #include <atomic>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <new>
 #include <optional>
 #include <type_traits>
-
-#include <mclo/numeric/align.hpp>
-#include <mclo/platform/warnings.hpp>
+#include <utility>
+#include <vector>
 
 namespace mclo
 {
 	MCLO_DISABLE_WARNINGS( MCLO_WARNING_ALIGNMENT_PADDING )
 	/// @brief A lock-free work-stealing deque for managing data between multiple threads.
 	/// @details Based on the Chase-Lev work-stealing deque algorithm including the weak memory models fixes from
-	/// Nhat Minh Le, Antoniu Pop, Albert Cohen, and Francesco Zappa Nardelli.
-	/// @tparam T The type of elements stored in the deque. Must be trivially copyable and destructible.
+	/// Nhat Minh Le, Antoniu Pop, Albert Cohen, and Francesco Zappa Nardelli. Internally stores each ring slot in a
+	/// @c std::atomic<T> (accessed with relaxed ordering) so speculative loads in @ref steal cannot form a C++ data
+	/// race against concurrent wrap-around stores by the owning thread.
+	/// @tparam T The type of elements stored in the deque. Must be trivially copyable, trivially destructible, and
+	/// default constructible.
 	template <typename T>
 	class work_stealing_deque
 	{
 	public:
 		static_assert( std::is_trivially_destructible_v<T>, "T must be trivially destructible" );
 		static_assert( std::is_trivially_copyable_v<T>, "T must be trivially copyable" );
+		static_assert( std::is_default_constructible_v<T>, "T must be default constructible" );
 
 		/// @brief Construct a new work stealing deque object.
-		/// @param capacity The initial capacity of the deque. Will be rounded up to the next power of two.
+		/// @param capacity The initial capacity of the deque. Will be rounded up to the next power of two (minimum 1).
 		explicit work_stealing_deque( const std::size_t capacity = 1024 )
-			: m_storage( allocate_storage( capacity ) )
+			: m_storage( nullptr )
 		{
 			m_old_storages.reserve( 16 );
+			m_storage.store( allocate_storage( capacity ), std::memory_order_relaxed );
 		}
+
+		work_stealing_deque( const work_stealing_deque& ) = delete;
+		work_stealing_deque& operator=( const work_stealing_deque& ) = delete;
+		work_stealing_deque( work_stealing_deque&& ) = delete;
+		work_stealing_deque& operator=( work_stealing_deque&& ) = delete;
 
 		~work_stealing_deque()
 		{
@@ -38,7 +55,7 @@ namespace mclo
 		/// @brief Get the current capacity of the deque.
 		/// @return The approximate capacity of the deque.
 		/// @warning This capacity is approximate as other threads may be modifying the deque concurrently.
-		[[nodiscard]] std::size_t capacity() const
+		[[nodiscard]] std::size_t capacity() const noexcept
 		{
 			return m_storage.load( std::memory_order_acquire )->capacity();
 		}
@@ -46,7 +63,7 @@ namespace mclo
 		/// @brief Get the current size of the deque.
 		/// @return The approximate size of the deque.
 		/// @warning This size is approximate as other threads may be modifying the deque concurrently.
-		[[nodiscard]] std::size_t size() const
+		[[nodiscard]] std::size_t size() const noexcept
 		{
 			const std::int64_t bottom = m_bottom.load( std::memory_order_relaxed );
 			const std::int64_t top = m_top.load( std::memory_order_relaxed );
@@ -56,7 +73,7 @@ namespace mclo
 		/// @brief Check if the deque is empty.
 		/// @return If the deque is potentially empty.
 		/// @warning This check is approximate as other threads may be modifying the deque concurrently.
-		[[nodiscard]] bool empty() const
+		[[nodiscard]] bool empty() const noexcept
 		{
 			const std::int64_t bottom = m_bottom.load( std::memory_order_relaxed );
 			const std::int64_t top = m_top.load( std::memory_order_relaxed );
@@ -76,8 +93,10 @@ namespace mclo
 			// Full, need to resize
 			if ( storage->capacity() - 1 < static_cast<std::size_t>( bottom - top ) )
 			{
-				m_old_storages.emplace_back( std::exchange( storage, storage->resize( bottom, top ) ) );
-				m_storage.store( storage, std::memory_order_relaxed );
+				std::unique_ptr<ring_storage, deleter> new_storage( storage->resize( bottom, top ) );
+				m_old_storages.emplace_back( storage );
+				storage = new_storage.release();
+				m_storage.store( storage, std::memory_order_release );
 			}
 
 			// Store value and publish new bottom
@@ -88,7 +107,7 @@ namespace mclo
 		/// @brief Pop a value from the deque.
 		/// @return The popped value, or std::nullopt if the deque is empty.
 		/// @warning Can only be called by the thread owning the deque.
-		std::optional<T> pop()
+		[[nodiscard]] std::optional<T> pop() noexcept
 		{
 			const std::int64_t bottom = m_bottom.load( std::memory_order_relaxed ) - 1;
 			ring_storage* storage = m_storage.load( std::memory_order_relaxed );
@@ -133,7 +152,7 @@ namespace mclo
 		/// @brief Steal a value from the deque.
 		/// @return The stolen value, or std::nullopt if the deque is empty.
 		/// @warning Can be called by any thread.
-		std::optional<T> steal()
+		[[nodiscard]] std::optional<T> steal() noexcept
 		{
 			std::int64_t top = m_top.load( std::memory_order_acquire );
 
@@ -145,7 +164,7 @@ namespace mclo
 
 			if ( top < bottom )
 			{
-				ring_storage* storage = m_storage.load( std::memory_order_consume );
+				ring_storage* storage = m_storage.load( std::memory_order_acquire );
 				result.emplace( storage->load( top ) );
 
 				// Can race with pop
@@ -162,29 +181,37 @@ namespace mclo
 		}
 
 	private:
+		using slot_type = std::atomic<T>;
+
 		/// @brief Internal ring storage for the deque.
-		/// @details Allocated as one allocation including its mask followed by the data. Data is access by offsetting
-		/// the this pointer.
+		/// @details Allocated as one allocation including its mask followed by the atomic slots. Slots are accessed by
+		/// offsetting the this pointer.
 		/// @warning Must be allocated with allocate_storage and deallocated with deallocate_storage.
 		class ring_storage
 		{
 		public:
-			explicit ring_storage( const std::size_t pow2_capacity )
+			explicit ring_storage( const std::size_t pow2_capacity ) noexcept
 				: m_mask( pow2_capacity - 1 )
 			{
+				std::uninitialized_value_construct_n( raw_data(), pow2_capacity );
 			}
 
-			void store( const std::int64_t index, T value ) noexcept
+			~ring_storage()
 			{
-				data()[ index & m_mask ] = value;
+				std::destroy_n( data(), capacity() );
 			}
 
-			T load( const std::int64_t index ) const noexcept
+			void store( const std::int64_t index, const T value ) noexcept
 			{
-				return data()[ index & m_mask ];
+				data()[ static_cast<std::size_t>( index ) & m_mask ].store( value, std::memory_order_relaxed );
 			}
 
-			std::size_t capacity() const noexcept
+			[[nodiscard]] T load( const std::int64_t index ) const noexcept
+			{
+				return data()[ static_cast<std::size_t>( index ) & m_mask ].load( std::memory_order_relaxed );
+			}
+
+			[[nodiscard]] std::size_t capacity() const noexcept
 			{
 				return m_mask + 1;
 			}
@@ -200,30 +227,35 @@ namespace mclo
 			}
 
 		private:
-			T* data() noexcept
+			slot_type* raw_data() noexcept
 			{
-				return std::launder(
-					reinterpret_cast<T*>( reinterpret_cast<std::byte*>( this ) + ring_storage_data_offset )
-				);
+				return reinterpret_cast<slot_type*>( reinterpret_cast<std::byte*>( this ) + ring_storage_data_offset );
 			}
-			const T* data() const noexcept
+			slot_type* data() noexcept
+			{
+				return std::launder( raw_data() );
+			}
+			const slot_type* data() const noexcept
 			{
 				return std::launder(
-					reinterpret_cast<const T*>( reinterpret_cast<const std::byte*>( this ) + ring_storage_data_offset )
+					reinterpret_cast<const slot_type*>(
+						reinterpret_cast<const std::byte*>( this ) + ring_storage_data_offset
+					)
 				);
 			}
 
 			std::size_t m_mask{ 0 };
 		};
 
-		static constexpr std::size_t ring_storage_alignment = std::max( alignof( ring_storage ), alignof( T ) );
-		static constexpr std::size_t ring_storage_data_offset = align_up( sizeof( ring_storage ), alignof( T ) );
+		static constexpr std::size_t ring_storage_alignment = std::max( alignof( ring_storage ), alignof( slot_type ) );
+		static constexpr std::size_t ring_storage_data_offset =
+			align_up( sizeof( ring_storage ), alignof( slot_type ) );
 
 		[[nodiscard]] static ring_storage* allocate_storage( std::size_t capacity )
 		{
-			capacity = std::bit_ceil( capacity );
+			capacity = std::bit_ceil( std::max<std::size_t>( capacity, 1 ) );
 
-			const std::size_t memory_size = ring_storage_data_offset + ( sizeof( T ) * capacity );
+			const std::size_t memory_size = ring_storage_data_offset + ( sizeof( slot_type ) * capacity );
 
 			void* ptr = ::operator new( memory_size, std::align_val_t( ring_storage_alignment ) );
 			return ::new ( ptr ) ring_storage( capacity );

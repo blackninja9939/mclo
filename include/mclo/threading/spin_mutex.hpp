@@ -15,10 +15,13 @@ namespace mclo
 	/// @note Always profile before adopting a spin mutex to confirm it actually outperforms a blocking mutex for your
 	/// workload; the right choice depends heavily on contention, critical section length, and core count.
 	/// @see thread_pause
-	class spin_mutex
+	class [[nodiscard]] spin_mutex
 	{
 	public:
 		constexpr spin_mutex() noexcept = default;
+
+		spin_mutex( const spin_mutex& ) = delete;
+		spin_mutex& operator=( const spin_mutex& ) = delete;
 
 		/// @brief Acquires the lock, spinning until it becomes available.
 		void lock() noexcept
@@ -47,7 +50,7 @@ namespace mclo
 
 		/// @brief Attempts to acquire the lock without spinning.
 		/// @return @c true if the lock was acquired, @c false if it was already held.
-		bool try_lock() noexcept
+		[[nodiscard]] bool try_lock() noexcept
 		{
 			// First check without exchange to avoid unnecessary cache invalidation
 			return !m_lock.load( std::memory_order_relaxed ) && !m_lock.exchange( true, std::memory_order_acquire );

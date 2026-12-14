@@ -232,3 +232,35 @@ TEST_CASE( "work_stealing_queue test with 8 thieves", "[work_stealing_deque]" )
 {
 	test_with_thieves( 8 );
 }
+
+TEST_CASE(
+	"work_stealing_deque with multi-word trivially copyable struct, push pop and steal, preserve fields",
+	"[work_stealing_deque]"
+)
+{
+	struct wide_item
+	{
+		std::uint64_t a = 0;
+		std::uint64_t b = 0;
+		std::uint64_t c = 0;
+		bool operator==( const wide_item& ) const = default;
+	};
+
+	mclo::work_stealing_deque<wide_item> queue( 2 );
+	static_assert( noexcept( queue.pop() ) );
+	static_assert( noexcept( queue.steal() ) );
+	static_assert( noexcept( queue.size() ) );
+	static_assert( noexcept( queue.empty() ) );
+	static_assert( noexcept( queue.capacity() ) );
+
+	queue.push( wide_item{ 1, 2, 3 } );
+	queue.push( wide_item{ 4, 5, 6 } );
+
+	const auto stolen = queue.steal();
+	REQUIRE( stolen.has_value() );
+	CHECK( *stolen == wide_item{ 1, 2, 3 } );
+
+	const auto popped = queue.pop();
+	REQUIRE( popped.has_value() );
+	CHECK( *popped == wide_item{ 4, 5, 6 } );
+}

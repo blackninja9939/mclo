@@ -1,11 +1,12 @@
 #pragma once
 
-#include "mclo/threading/mutex.hpp"
-
 #include <concepts>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -46,13 +47,16 @@ namespace mclo
 		using mutex_type = Mutex;
 
 		/// @brief Default constructs the guarded value.
-		constexpr synchronized() noexcept( std::is_nothrow_default_constructible_v<value_type> ) = default;
+		constexpr synchronized() noexcept( std::is_nothrow_default_constructible_v<value_type> )
+			requires( std::is_default_constructible_v<value_type> )
+		= default;
 
 		/// @brief Copy constructs the guarded value.
 		/// @param value The value to copy into the guarded storage.
 		constexpr explicit synchronized(
 			const value_type& value
 		) noexcept( std::is_nothrow_copy_constructible_v<value_type> )
+			requires( std::is_copy_constructible_v<value_type> )
 			: m_data( value )
 		{
 		}
@@ -62,6 +66,7 @@ namespace mclo
 		constexpr explicit synchronized(
 			value_type&& value
 		) noexcept( std::is_nothrow_move_constructible_v<value_type> )
+			requires( std::is_move_constructible_v<value_type> )
 			: m_data( std::move( value ) )
 		{
 		}
@@ -70,6 +75,7 @@ namespace mclo
 		/// @tparam Args The argument types forwarded to the @p value_type constructor.
 		/// @param args The arguments forwarded to the @p value_type constructor.
 		template <typename... Args>
+			requires( std::constructible_from<value_type, Args...> )
 		constexpr explicit synchronized(
 			std::in_place_t, Args&&... args
 		) noexcept( std::is_nothrow_constructible_v<value_type, Args...> )
@@ -77,12 +83,18 @@ namespace mclo
 		{
 		}
 
+		synchronized( const synchronized& ) = delete;
+		synchronized& operator=( const synchronized& ) = delete;
+		synchronized( synchronized&& ) = delete;
+		synchronized& operator=( synchronized&& ) = delete;
+
 		/// @brief Copy assigns the guarded value under an exclusive lock.
 		/// @param value The value to copy assign into the guarded storage.
 		/// @return A reference to this object.
 		synchronized& operator=( const value_type& value )
+			requires( std::is_copy_assignable_v<value_type> )
 		{
-			if ( &m_data != &value ) [[likely]]
+			if ( std::addressof( m_data ) != std::addressof( value ) ) [[likely]]
 			{
 				const lock_type lock( m_mutex );
 				m_data = value;
@@ -94,8 +106,9 @@ namespace mclo
 		/// @param value The value to move assign into the guarded storage.
 		/// @return A reference to this object.
 		synchronized& operator=( value_type&& value )
+			requires( std::is_move_assignable_v<value_type> )
 		{
-			if ( &m_data != &value ) [[likely]]
+			if ( std::addressof( m_data ) != std::addressof( value ) ) [[likely]]
 			{
 				const lock_type lock( m_mutex );
 				m_data = std::move( value );
@@ -107,8 +120,9 @@ namespace mclo
 		/// @details Both mutexes are locked together using a deadlock-avoiding algorithm.
 		/// @param other The object to swap guarded values with.
 		void swap( synchronized& other )
+			requires( std::is_swappable_v<value_type> )
 		{
-			if ( this != &other ) [[likely]]
+			if ( this != std::addressof( other ) ) [[likely]]
 			{
 				const std::scoped_lock lock( m_mutex, other.m_mutex );
 				using std::swap;
@@ -120,6 +134,7 @@ namespace mclo
 		/// @param lhs The first object to swap.
 		/// @param rhs The second object to swap.
 		friend void swap( synchronized& lhs, synchronized& rhs )
+			requires( std::is_swappable_v<value_type> )
 		{
 			lhs.swap( rhs );
 		}
@@ -134,6 +149,7 @@ namespace mclo
 		/// @warning The reference passed to @p func must not be retained beyond the call, as it is only
 		/// valid while the lock is held.
 		template <typename Func>
+			requires std::invocable<Func, value_type&>
 		auto with_lock( Func&& func )
 		{
 			const lock_type lock( m_mutex );
@@ -182,6 +198,7 @@ namespace mclo
 		/// @warning The reference passed to @p func must not be retained beyond the call, as it is only
 		/// valid while the lock is held.
 		template <typename Func>
+			requires std::invocable<Func, const value_type&>
 		auto with_shared_lock( Func&& func ) const
 		{
 			const shared_lock_type lock( m_mutex );
@@ -191,6 +208,7 @@ namespace mclo
 		/// @brief Returns a copy of the guarded value taken under a shared lock.
 		/// @return A copy of the guarded value.
 		[[nodiscard]] value_type copy() const
+			requires( std::is_copy_constructible_v<value_type> )
 		{
 			const shared_lock_type lock( m_mutex );
 			return m_data;
@@ -199,6 +217,7 @@ namespace mclo
 		/// @brief Copies the guarded value into a destination under a shared lock.
 		/// @param dest The destination assigned the current guarded value.
 		void copy_into( value_type& dest ) const
+			requires( std::is_copy_assignable_v<value_type> )
 		{
 			const shared_lock_type lock( m_mutex );
 			dest = m_data;

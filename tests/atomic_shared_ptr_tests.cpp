@@ -420,3 +420,84 @@ TEST_CASE( "atomic_shared_ptr mixed concurrent operations", "[atomic_shared_ptr]
 	}
 	CHECK( g_live_nodes.load() == 0 );
 }
+
+TEST_CASE(
+	"atomic_shared_ptr, concurrent load and store nullptr plus ABA destruction without clearing, leaks nothing",
+	"[atomic_shared_ptr]"
+)
+{
+	{
+		constexpr int pool_size = 2;
+		std::array<mclo::intrusive_ptr<node>, pool_size> pool{ make_node( 1 ), make_node( 2 ) };
+		mclo::atomic_shared_ptr<node> ptr{ pool[ 0 ] };
+
+		std::atomic<bool> start{ false };
+		std::vector<std::thread> threads;
+
+		for ( int w = 0; w < 2; ++w )
+		{
+			threads.emplace_back( [ &ptr, &pool, &start, w ] {
+				std::mt19937 rng( static_cast<std::uint32_t>( w + 10 ) );
+				while ( !start.load( std::memory_order_acquire ) )
+				{
+				}
+				for ( int i = 0; i < 10000; ++i )
+				{
+					const unsigned choice = rng() % 3;
+					if ( choice == 0 )
+					{
+						ptr.store( nullptr );
+					}
+					else
+					{
+						ptr.store( pool[ choice - 1 ] );
+					}
+				}
+			} );
+		}
+
+		for ( int r = 0; r < 2; ++r )
+		{
+			threads.emplace_back( [ &ptr, &start ] {
+				while ( !start.load( std::memory_order_acquire ) )
+				{
+				}
+				for ( int i = 0; i < 10000; ++i )
+				{
+					const mclo::intrusive_ptr<node> loaded = ptr.load( std::memory_order_acquire );
+					if ( loaded )
+					{
+						volatile int sink = loaded->m_value;
+						( void )sink;
+					}
+				}
+			} );
+		}
+
+		start.store( true, std::memory_order_release );
+		for ( auto& thread : threads )
+		{
+			thread.join();
+		}
+		// Intentionally destroy ptr while it may still hold a pooled node with a non-zero ABA displacement.
+	}
+	CHECK( g_live_nodes.load() == 0 );
+}
+
+TEST_CASE(
+	"atomic_shared_ptr, 3-arg compare_exchange_weak with relaxed and release order, succeeds cleanly",
+	"[atomic_shared_ptr]"
+)
+{
+	{
+		const mclo::intrusive_ptr<node> first = make_node( 1 );
+		const mclo::intrusive_ptr<node> second = make_node( 2 );
+		mclo::atomic_shared_ptr<node> ptr{ first };
+
+		mclo::intrusive_ptr<node> expected = first;
+		CHECK( ptr.compare_exchange_weak( expected, first, std::memory_order_release ) );
+		CHECK( ptr.compare_exchange_strong( expected, second, std::memory_order_relaxed ) );
+		CHECK( ptr.load()->m_value == 2 );
+	}
+	CHECK( g_live_nodes.load() == 0 );
+}

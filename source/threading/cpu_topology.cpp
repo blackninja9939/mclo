@@ -46,12 +46,20 @@ namespace
 		BYTE min_efficiency = std::numeric_limits<BYTE>::max();
 		BYTE max_efficiency = 0;
 
+		static constexpr std::size_t header_size = offsetof( SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor );
+		static constexpr std::size_t processor_record_min_size = header_size + sizeof( PROCESSOR_RELATIONSHIP );
+
 		auto* cursor = reinterpret_cast<std::byte*>( first );
 		std::byte* const end = cursor + length;
-		while ( cursor < end )
+		while ( static_cast<std::size_t>( end - cursor ) >= header_size )
 		{
 			auto* const info = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>( cursor );
-			if ( info->Relationship == RelationProcessorCore && info->Processor.GroupCount > 0 )
+			if ( info->Size < header_size || info->Size > static_cast<std::size_t>( end - cursor ) )
+			{
+				break;
+			}
+			if ( info->Relationship == RelationProcessorCore && info->Size >= processor_record_min_size
+				 && info->Processor.GroupCount > 0 && info->Processor.GroupMask[ 0 ].Group == 0 )
 			{
 				// Only processor group 0 is represented, matching the 64 logical processor model.
 				const BYTE efficiency = info->Processor.EfficiencyClass;
@@ -63,7 +71,7 @@ namespace
 			cursor += info->Size;
 		}
 
-		const bool hybrid = max_efficiency != min_efficiency;
+		const bool hybrid = !raw_cores.empty() && max_efficiency != min_efficiency;
 		topology.m_is_hybrid = hybrid;
 		topology.m_cores.reserve( raw_cores.size() );
 		for ( const raw_core& core : raw_cores )
@@ -135,15 +143,18 @@ namespace
 	{
 		mclo::cpu_topology topology;
 
-		// Each physical core is represented once, by its lowest numbered logical processor. The raw capacity is kept
-		// so the performance and efficiency cores can be classified once the whole range is known.
+		// Each physical core is represented once, by its lowest numbered logical processor. Both cpu_capacity (ARM
+		// big.LITTLE / newer kernels) and cpuinfo_max_freq (x86 hybrid) are collected independently so we never mix
+		// incompatible scales across cores.
 		struct raw_core
 		{
 			std::uint64_t m_mask;
 			unsigned long m_capacity;
+			unsigned long m_max_freq;
 		};
 		mclo::small_vector<raw_core, 64> raw_cores;
 		bool have_capacities = true;
+		bool have_max_freqs = true;
 
 		for ( unsigned int cpu = 0; cpu < 64; ++cpu )
 		{
@@ -167,31 +178,57 @@ namespace
 			unsigned long capacity = 0;
 			if ( const std::optional<std::string> text = read_sysfs_line( base + "/cpu_capacity" ) )
 			{
-				std::from_chars( text->data(), text->data() + text->size(), capacity );
+				const auto [ ptr, ec ] = std::from_chars( text->data(), text->data() + text->size(), capacity );
+				if ( ec != std::errc{} )
+				{
+					have_capacities = false;
+				}
 			}
 			else
 			{
 				have_capacities = false;
 			}
 
-			raw_cores.push_back( { sibling_mask, capacity } );
+			unsigned long max_freq = 0;
+			if ( const std::optional<std::string> freq = read_sysfs_line( base + "/cpufreq/cpuinfo_max_freq" ) )
+			{
+				const auto [ ptr, ec ] = std::from_chars( freq->data(), freq->data() + freq->size(), max_freq );
+				if ( ec != std::errc{} )
+				{
+					have_max_freqs = false;
+				}
+			}
+			else
+			{
+				have_max_freqs = false;
+			}
+
+			raw_cores.push_back( { sibling_mask, capacity, max_freq } );
 		}
 
-		// A machine is hybrid only when every core reported a capacity and they are not all equal; the highest
-		// capacity cores are the performance cores.
-		unsigned long min_capacity = 0;
-		unsigned long max_capacity = 0;
-		if ( have_capacities && !raw_cores.empty() )
+		// Prefer cpu_capacity when available on every core; otherwise fall back to cpuinfo_max_freq.
+		const bool use_capacity = have_capacities;
+		const bool have_metric = use_capacity || have_max_freqs;
+		const auto get_metric = [ use_capacity ]( const raw_core& core ) {
+			return use_capacity ? core.m_capacity : core.m_max_freq;
+		};
+
+		// A machine is hybrid only when every core reported the chosen metric and they are not all equal; the highest
+		// metric cores are the performance cores.
+		unsigned long min_metric = 0;
+		unsigned long max_metric = 0;
+		if ( have_metric && !raw_cores.empty() )
 		{
-			min_capacity = max_capacity = raw_cores.front().m_capacity;
+			min_metric = max_metric = get_metric( raw_cores.front() );
 			for ( const raw_core& core : raw_cores )
 			{
-				min_capacity = std::min( min_capacity, core.m_capacity );
-				max_capacity = std::max( max_capacity, core.m_capacity );
+				const unsigned long metric = get_metric( core );
+				min_metric = std::min( min_metric, metric );
+				max_metric = std::max( max_metric, metric );
 			}
 		}
 
-		topology.m_is_hybrid = max_capacity != min_capacity;
+		topology.m_is_hybrid = max_metric != min_metric;
 		topology.m_cores.reserve( raw_cores.size() );
 		for ( const raw_core& core : raw_cores )
 		{
@@ -199,7 +236,7 @@ namespace
 			if ( topology.m_is_hybrid )
 			{
 				classification =
-					core.m_capacity == max_capacity ? mclo::core_class::performance : mclo::core_class::efficiency;
+					get_metric( core ) == max_metric ? mclo::core_class::performance : mclo::core_class::efficiency;
 			}
 			topology.m_cores.push_back( { core.m_mask, classification } );
 		}

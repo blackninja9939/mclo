@@ -1,8 +1,20 @@
 #pragma once
 
+#include "mclo/platform/os_detection.hpp"
+
+#include <cstddef>
 #include <mutex>
 
-#include "mclo/platform/os_detection.hpp"
+#if defined( MCLO_OS_WINDOWS ) && defined( _MSC_VER )
+#include <sal.h>
+#define MCLO_DETAIL_ACQUIRES_LOCK( X ) _Acquires_lock_( X )
+#define MCLO_DETAIL_TRY_ACQUIRES_LOCK( X ) _When_( return != 0, _Acquires_lock_( X ) )
+#define MCLO_DETAIL_RELEASES_LOCK( X ) _Releases_lock_( X )
+#else
+#define MCLO_DETAIL_ACQUIRES_LOCK( X )
+#define MCLO_DETAIL_TRY_ACQUIRES_LOCK( X )
+#define MCLO_DETAIL_RELEASES_LOCK( X )
+#endif
 
 namespace mclo
 {
@@ -24,9 +36,9 @@ namespace mclo
 		mutex( const mutex& ) = delete;
 		mutex& operator=( const mutex& ) = delete;
 
-		_Acquires_lock_( m_buffer ) void lock();
-		_When_( return != 0, _Acquires_lock_( m_buffer ) ) [[nodiscard]] bool try_lock();
-		_Releases_lock_( m_buffer ) void unlock();
+		MCLO_DETAIL_ACQUIRES_LOCK( m_buffer ) void lock();
+		MCLO_DETAIL_TRY_ACQUIRES_LOCK( m_buffer ) [[nodiscard]] bool try_lock() noexcept;
+		MCLO_DETAIL_RELEASES_LOCK( m_buffer ) void unlock() noexcept;
 
 	private:
 		alignas( void* ) std::byte m_buffer[ sizeof( void* ) ] = {};
@@ -35,3 +47,7 @@ namespace mclo
 	using std::mutex;
 #endif
 }
+
+#undef MCLO_DETAIL_ACQUIRES_LOCK
+#undef MCLO_DETAIL_TRY_ACQUIRES_LOCK
+#undef MCLO_DETAIL_RELEASES_LOCK

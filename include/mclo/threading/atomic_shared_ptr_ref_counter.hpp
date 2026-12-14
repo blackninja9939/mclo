@@ -88,11 +88,14 @@ namespace mclo
 		~atomic_shared_ptr_ref_counter() = default;
 
 	private:
-		struct counter
+		struct alignas( 8 ) counter
 		{
 			std::int32_t m_count;
 			std::uint32_t m_external_counters;
 		};
+		static_assert(
+			std::atomic<counter>::is_always_lock_free, "atomic_shared_ptr_ref_counter requires lock-free 64-bit atomics"
+		);
 
 		void inc_count() const noexcept
 		{
@@ -103,7 +106,9 @@ namespace mclo
 				desired = old;
 				++desired.m_count;
 			}
-			while ( !m_counter.compare_exchange_weak( old, desired ) );
+			while ( !m_counter.compare_exchange_weak(
+				old, desired, std::memory_order_relaxed, std::memory_order_relaxed
+			) );
 		}
 
 		void dec_count() const noexcept
@@ -115,9 +120,11 @@ namespace mclo
 				desired = old;
 				--desired.m_count;
 			}
-			while ( !m_counter.compare_exchange_weak( old, desired ) );
+			while ( !m_counter.compare_exchange_weak(
+				old, desired, std::memory_order_release, std::memory_order_relaxed
+			) );
 
-			MCLO_DEBUG_ASSERT( old.m_count != 0, "Reference count underflow in atomic_shared_ptr_ref_counter" );
+			MCLO_DEBUG_ASSERT( old.m_count > 0, "Reference count underflow in atomic_shared_ptr_ref_counter" );
 			if ( old.m_count == 1 && old.m_external_counters == 0 )
 			{
 				std::atomic_thread_fence( std::memory_order_acquire );
@@ -143,7 +150,9 @@ namespace mclo
 				// a wider type or a checked add.
 				desired.m_external_counters += static_cast<std::uint32_t>( amount );
 			}
-			while ( !m_counter.compare_exchange_weak( old, desired ) );
+			while ( !m_counter.compare_exchange_weak(
+				old, desired, std::memory_order_release, std::memory_order_relaxed
+			) );
 		}
 
 		void remove_external_counter() const noexcept
@@ -155,7 +164,9 @@ namespace mclo
 				desired = old;
 				--desired.m_external_counters;
 			}
-			while ( !m_counter.compare_exchange_weak( old, desired ) );
+			while ( !m_counter.compare_exchange_weak(
+				old, desired, std::memory_order_release, std::memory_order_relaxed
+			) );
 
 			if ( old.m_count == 0 && old.m_external_counters == 1 )
 			{

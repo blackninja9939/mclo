@@ -50,13 +50,15 @@ namespace
 	void set_thread_affinity_platform( std::thread::native_handle_type thread, const std::uint64_t affinity )
 	{
 		// SetThreadAffinityMask returns the thread's previous affinity mask on success, or zero on failure.
-		[[maybe_unused]] const DWORD_PTR result = SetThreadAffinityMask( thread, affinity );
+		[[maybe_unused]] const DWORD_PTR result =
+			SetThreadAffinityMask( static_cast<HANDLE>( thread ), static_cast<DWORD_PTR>( affinity ) );
 		MCLO_DEBUG_ASSERT( result != 0, "Failed to set thread affinity", mclo::last_error_code() );
 	}
 }
 
 #elif defined( MCLO_OS_LINUX )
 
+#include <algorithm>
 #include <cstring>
 #include <pthread.h>
 #include <sched.h>
@@ -73,28 +75,39 @@ namespace
 
 	void set_thread_name_platform( std::thread::native_handle_type thread, const std::string_view name )
 	{
-		char truncated[ 16 ];
-		std::strncpy( truncated, name.data(), 15 );
+		char truncated[ 16 ]{};
+		if ( !name.empty() )
+		{
+			std::memcpy( truncated, name.data(), std::min<std::size_t>( name.size(), sizeof( truncated ) - 1 ) );
+		}
 		[[maybe_unused]] const int result = pthread_setname_np( thread, truncated );
 		MCLO_DEBUG_ASSERT( result == 0, "Failed to set thread name" );
 	}
 
 	void set_thread_priority_platform( std::thread::native_handle_type thread, const mclo::thread_priority priority )
 	{
-		static constexpr int normal_prio = 5;
-		static constexpr mclo::enum_map<mclo::thread_priority, int> prio_map{
-			normal_prio - 2,
-			normal_prio - 1,
-			normal_prio,
-			normal_prio + 1,
-			normal_prio + 2,
-		};
+		sched_param sch{};
+		int policy = 0;
+		if ( pthread_getschedparam( thread, &policy, &sch ) != 0 )
+		{
+			return;
+		}
 
-		sched_param sch;
-		int policy;
-		pthread_getschedparam( thread, &policy, &sch );
-		sch.sched_priority = prio_map[ priority ];
-		pthread_setschedparam( thread, policy, &sch );
+		const int min_prio = sched_get_priority_min( policy );
+		const int max_prio = sched_get_priority_max( policy );
+		if ( min_prio < 0 || max_prio < 0 || min_prio >= max_prio )
+		{
+			// Standard SCHED_OTHER threads only permit sched_priority == 0; calling pthread_setschedparam with a
+			// non-zero priority would fail with EINVAL.
+			return;
+		}
+
+		const int span = max_prio - min_prio;
+		const int step = static_cast<int>( mclo::to_underlying( priority ) );
+		static constexpr int max_step = static_cast<int>( mclo::to_underlying( mclo::thread_priority::high ) );
+		sch.sched_priority = min_prio + ( span * step ) / max_step;
+		[[maybe_unused]] const int result = pthread_setschedparam( thread, policy, &sch );
+		MCLO_DEBUG_ASSERT( result == 0, "Failed to set thread priority" );
 	}
 
 	void set_thread_affinity_platform( std::thread::native_handle_type thread, const std::uint64_t affinity )

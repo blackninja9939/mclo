@@ -37,6 +37,7 @@ add_executable( tests
 	"weighted_random_tests.cpp"
 	"weighted_vector_tests.cpp"
 	"mutex_tests.cpp"
+	"threading_tests.cpp"
 	"sem_version_tests.cpp"
 	"synchronized_tests.cpp"
 	"try_tests.cpp"

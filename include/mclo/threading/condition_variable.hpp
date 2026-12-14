@@ -1,11 +1,13 @@
 #pragma once
 
-#include <chrono>
-#include <condition_variable>
-
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/os_detection.hpp"
 #include "mclo/threading/mutex.hpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <utility>
 
 namespace mclo
 {
@@ -28,20 +30,47 @@ namespace mclo
 			const std::chrono::duration<Rep, Period>& relative_time
 		) noexcept
 		{
-			if ( relative_time > max_wait_time )
+			if ( relative_time <= std::chrono::duration<Rep, Period>::zero() )
+			{
+				return 0;
+			}
+
+			// Compare in floating-point milliseconds first so arbitrarily large coarse durations (e.g. hours::max())
+			// never overflow when converted to milliseconds.
+			const auto relative_ms_fp = std::chrono::duration<double, std::milli>( relative_time );
+			if ( relative_ms_fp.count() >= static_cast<double>( max_wait_time.count() ) )
 			{
 				return static_cast<unsigned long>( max_wait_time.count() );
 			}
-			else
+
+			const auto relative_ms = std::chrono::ceil<std::chrono::milliseconds>( relative_time );
+			return static_cast<unsigned long>( relative_ms.count() );
+		}
+
+		template <typename Rep, typename Period>
+		[[nodiscard]] static std::chrono::steady_clock::time_point clamp_deadline(
+			const std::chrono::duration<Rep, Period>& relative_time
+		) noexcept
+		{
+			using clock = std::chrono::steady_clock;
+			const auto now = clock::now();
+			// Halving max_remaining leaves ~146 years of headroom, eliminating any chance of int64 overflow from
+			// double ULP rounding near time_point::max().
+			const auto safe_remaining = ( clock::time_point::max() - now ) / 2;
+			const auto relative_ticks_fp = std::chrono::duration<double, clock::period>( relative_time );
+			if ( relative_ticks_fp.count() >= static_cast<double>( safe_remaining.count() ) )
 			{
-				const auto relative_ms = std::chrono::ceil<std::chrono::milliseconds>( relative_time );
-				return static_cast<unsigned long>( relative_ms.count() );
+				return clock::time_point::max();
 			}
+			return now + std::chrono::ceil<clock::duration>( relative_time );
 		}
 
 	public:
 		condition_variable() noexcept = default;
 		~condition_variable() = default;
+
+		condition_variable( const condition_variable& ) = delete;
+		condition_variable& operator=( const condition_variable& ) = delete;
 
 		void notify_one() noexcept;
 
@@ -61,27 +90,33 @@ namespace mclo
 
 		template <typename Rep, typename Period>
 		std::cv_status wait_for(
-			std::unique_lock<mclo::mutex>& lock, const std::chrono::duration<Rep, Period> relative_time
+			std::unique_lock<mclo::mutex>& lock, const std::chrono::duration<Rep, Period>& relative_time
 		)
 		{
+			MCLO_DEBUG_ASSERT( lock.owns_lock(), "lock must be held" );
 			if ( relative_time <= std::chrono::duration<Rep, Period>::zero() )
 			{
 				return std::cv_status::timeout;
 			}
-			return wait_until( lock, std::chrono::steady_clock::now() + relative_time );
+			return wait_until( lock, clamp_deadline( relative_time ) );
 		}
 
 		template <typename Rep, typename Period, typename Predicate>
 		bool wait_for(
-			std::unique_lock<mclo::mutex>& lock, const std::chrono::duration<Rep, Period> relative_time, Predicate pred
+			std::unique_lock<mclo::mutex>& lock, const std::chrono::duration<Rep, Period>& relative_time, Predicate pred
 		)
 		{
-			return wait_until( lock, std::chrono::steady_clock::now() + relative_time, pred );
+			MCLO_DEBUG_ASSERT( lock.owns_lock(), "lock must be held" );
+			if ( relative_time <= std::chrono::duration<Rep, Period>::zero() )
+			{
+				return pred();
+			}
+			return wait_until( lock, clamp_deadline( relative_time ), std::move( pred ) );
 		}
 
 		template <typename Clock, typename Duration>
 		std::cv_status wait_until(
-			std::unique_lock<mclo::mutex>& lock, const std::chrono::time_point<Clock, Duration> absolute_time
+			std::unique_lock<mclo::mutex>& lock, const std::chrono::time_point<Clock, Duration>& absolute_time
 		)
 		{
 			static_assert( std::chrono::is_clock_v<Clock>, "Clock must be a clock type" );
@@ -107,7 +142,7 @@ namespace mclo
 		template <typename Clock, typename Duration, typename Predicate>
 		bool wait_until(
 			std::unique_lock<mclo::mutex>& lock,
-			const std::chrono::time_point<Clock, Duration> absolute_time,
+			const std::chrono::time_point<Clock, Duration>& absolute_time,
 			Predicate pred
 		)
 		{

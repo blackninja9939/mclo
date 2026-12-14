@@ -6,9 +6,15 @@
 #include "mclo/threading/thread_local_key.hpp"
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
 #include <memory>
 #include <memory_resource>
+#include <new>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -29,7 +35,7 @@ namespace mclo
 	template <typename T, typename Allocator = std::allocator<T>>
 	class instanced_thread_local
 	{
-		// Aligned to cache line to avoids false sharing of the actual object in case two threads allocated on same
+		// Aligned to cache line to avoid false sharing of the actual object in case two threads allocated on same
 		// cache line
 		MCLO_DISABLE_WARNINGS( MCLO_WARNING_ALIGNMENT_PADDING )
 		struct alignas( std::hardware_destructive_interference_size ) thread_data : intrusive_forward_list_hook<>
@@ -45,36 +51,79 @@ namespace mclo
 		MCLO_RESTORE_WARNINGS
 
 		using thread_data_list = atomic_intrusive_forward_list<thread_data>;
-		using list_iterator = typename thread_data_list::iterator;
 		using thread_data_allocator = typename std::allocator_traits<Allocator>::template rebind_alloc<thread_data>;
+
+		template <bool IsConst>
+		class iterator_impl
+		{
+			using base_iterator = std::
+				conditional_t<IsConst, typename thread_data_list::const_iterator, typename thread_data_list::iterator>;
+
+			friend class instanced_thread_local;
+			friend class iterator_impl<!IsConst>;
+
+		public:
+			using iterator_category = std::forward_iterator_tag;
+			using iterator_concept = std::forward_iterator_tag;
+			using value_type = T;
+			using difference_type = std::ptrdiff_t;
+			using pointer = std::conditional_t<IsConst, const T*, T*>;
+			using reference = std::conditional_t<IsConst, const T&, T&>;
+
+			constexpr iterator_impl() noexcept = default;
+
+			explicit constexpr iterator_impl( const base_iterator wrapped ) noexcept
+				: m_wrapped( wrapped )
+			{
+			}
+
+			template <bool OtherConst>
+				requires( IsConst && !OtherConst )
+			constexpr iterator_impl( const iterator_impl<OtherConst>& other ) noexcept
+				: m_wrapped( other.m_wrapped )
+			{
+			}
+
+			[[nodiscard]] constexpr reference operator*() const noexcept
+			{
+				return m_wrapped->m_object;
+			}
+
+			[[nodiscard]] constexpr pointer operator->() const noexcept
+			{
+				return std::addressof( m_wrapped->m_object );
+			}
+
+			constexpr iterator_impl& operator++() noexcept
+			{
+				++m_wrapped;
+				return *this;
+			}
+
+			constexpr iterator_impl operator++( int ) noexcept
+			{
+				iterator_impl copy( *this );
+				++m_wrapped;
+				return copy;
+			}
+
+			[[nodiscard]] friend constexpr bool operator==(
+				const iterator_impl& lhs, const iterator_impl& rhs
+			) noexcept = default;
+
+		private:
+			base_iterator m_wrapped{};
+		};
 
 	public:
 		using value_type = T;
 		using allocator_type = Allocator;
 
 		/// @brief A forward iterator over every thread's instance of the object.
-		class iterator : public list_iterator
-		{
-		public:
-			explicit iterator( list_iterator wrapped ) noexcept
-				: list_iterator( wrapped )
-			{
-			}
+		using iterator = iterator_impl<false>;
 
-			using value_type = T;
-			using pointer = T*;
-			using reference = T&;
-
-			[[nodiscard]] reference operator*() const noexcept
-			{
-				return static_cast<const list_iterator&>( *this )->m_object;
-			}
-
-			[[nodiscard]] pointer operator->() const noexcept
-			{
-				return std::addressof( **this );
-			}
-		};
+		/// @brief A constant forward iterator over every thread's instance of the object.
+		using const_iterator = iterator_impl<true>;
 
 		static_assert( std::is_default_constructible_v<value_type>, "T must be default constructible" );
 
@@ -86,6 +135,11 @@ namespace mclo
 			: m_allocator( allocator )
 		{
 		}
+
+		instanced_thread_local( const instanced_thread_local& ) = delete;
+		instanced_thread_local& operator=( const instanced_thread_local& ) = delete;
+		instanced_thread_local( instanced_thread_local&& ) = delete;
+		instanced_thread_local& operator=( instanced_thread_local&& ) = delete;
 
 		~instanced_thread_local()
 		{
@@ -109,7 +163,15 @@ namespace mclo
 			if ( !data )
 			{
 				data = create_thread_data( std::forward<Ts>( construct_args )... );
-				m_key.set( data );
+				try
+				{
+					m_key.set( data );
+				}
+				catch ( ... )
+				{
+					destroy_thread_data( data );
+					throw;
+				}
 				m_list.push_front( *data );
 			}
 			return data->m_object;
@@ -135,6 +197,18 @@ namespace mclo
 		{
 			return iterator( m_list.begin() );
 		}
+		/// @brief Returns a constant iterator to the first thread's object.
+		/// @return A constant iterator to the beginning of the range of per-thread objects.
+		[[nodiscard]] const_iterator begin() const noexcept
+		{
+			return const_iterator( m_list.begin() );
+		}
+		/// @brief Returns a constant iterator to the first thread's object.
+		/// @return A constant iterator to the beginning of the range of per-thread objects.
+		[[nodiscard]] const_iterator cbegin() const noexcept
+		{
+			return const_iterator( m_list.cbegin() );
+		}
 
 		/// @brief Returns an iterator past the last thread's object.
 		/// @return An iterator to the end of the range of per-thread objects.
@@ -142,10 +216,22 @@ namespace mclo
 		{
 			return iterator( m_list.end() );
 		}
+		/// @brief Returns a constant iterator past the last thread's object.
+		/// @return A constant iterator to the end of the range of per-thread objects.
+		[[nodiscard]] const_iterator end() const noexcept
+		{
+			return const_iterator( m_list.end() );
+		}
+		/// @brief Returns a constant iterator past the last thread's object.
+		/// @return A constant iterator to the end of the range of per-thread objects.
+		[[nodiscard]] const_iterator cend() const noexcept
+		{
+			return const_iterator( m_list.cend() );
+		}
 
 		/// @brief Returns the allocator used to allocate per-thread objects.
 		/// @return A copy of the allocator.
-		allocator_type get_allocator() const noexcept
+		[[nodiscard]] allocator_type get_allocator() const noexcept
 		{
 			return m_allocator;
 		}
@@ -166,6 +252,13 @@ namespace mclo
 				throw;
 			}
 			return data;
+		}
+
+		void destroy_thread_data( thread_data* const data ) noexcept
+		{
+			thread_data_allocator alloc( m_allocator );
+			std::allocator_traits<thread_data_allocator>::destroy( alloc, data );
+			alloc.deallocate( data, 1 );
 		}
 
 		thread_data_list m_list;
@@ -193,30 +286,21 @@ namespace mclo
 
 		/// @brief Retrieves the calling thread's value.
 		/// @return The value previously stored by this thread, or a zero-initialised value if none has been set.
-		[[nodiscard]] T get() noexcept
+		[[nodiscard]] T get() const noexcept
 		{
-			if constexpr ( std::is_pointer_v<T> )
-			{
-				return static_cast<T>( m_key.get() );
-			}
-			else
-			{
-				return static_cast<T>( reinterpret_cast<std::uintptr_t>( m_key.get() ) );
-			}
+			void* const raw = m_key.get();
+			T value{};
+			std::memcpy( &value, &raw, sizeof( T ) );
+			return value;
 		}
 
 		/// @brief Sets the value stored for the calling thread.
 		/// @param value The value to store for the current thread.
-		void set( T value )
+		void set( const T value )
 		{
-			if constexpr ( std::is_pointer_v<T> )
-			{
-				m_key.set( value );
-			}
-			else
-			{
-				m_key.set( reinterpret_cast<void*>( static_cast<std::uintptr_t>( value ) ) );
-			}
+			void* raw = nullptr;
+			std::memcpy( &raw, &value, sizeof( T ) );
+			m_key.set( raw );
 		}
 
 	private:

@@ -3,9 +3,13 @@
 
 #include "mclo/threading/instanced_thread_local.hpp"
 
+#include <iterator>
 #include <thread>
 #include <unordered_set>
 #include <vector>
+
+static_assert( std::forward_iterator<mclo::instanced_thread_local<int>::iterator> );
+static_assert( std::forward_iterator<mclo::instanced_thread_local<int>::const_iterator> );
 
 using namespace Catch::Matchers;
 
@@ -187,4 +191,46 @@ TEST_CASE( "instanced_thread_local_value get are unique across threads", "[insta
 	object.set( 4 );
 
 	std::jthread thread( [ & ] { CHECK( object.get() != 4 ); } );
+}
+
+TEST_CASE( "instanced_thread_local, const iteration, reads all thread instances", "[instanced_thread_local]" )
+{
+	mclo::instanced_thread_local<int> object;
+	object.get() = 10;
+	{
+		std::jthread t( [ &object ] { object.get() = 20; } );
+	}
+
+	const auto& const_object = object;
+	CHECK_THAT( const_object, UnorderedRangeEquals( std::array{ 10, 20 } ) );
+}
+
+TEST_CASE(
+	"instanced_thread_local_value, float double const pointer and small struct, preserve exact values",
+	"[instanced_thread_local]"
+)
+{
+	struct small_pair
+	{
+		std::uint16_t a;
+		std::uint16_t b;
+		bool operator==( const small_pair& ) const = default;
+	};
+
+	mclo::instanced_thread_local_value<float> float_val;
+	float_val.set( 3.25f );
+	CHECK( float_val.get() == 3.25f );
+
+	mclo::instanced_thread_local_value<double> double_val;
+	double_val.set( 6.5 );
+	CHECK( double_val.get() == 6.5 );
+
+	const int target = 99;
+	mclo::instanced_thread_local_value<const int*> ptr_val;
+	ptr_val.set( &target );
+	CHECK( ptr_val.get() == &target );
+
+	mclo::instanced_thread_local_value<small_pair> struct_val;
+	struct_val.set( small_pair{ 12, 34 } );
+	CHECK( struct_val.get() == small_pair{ 12, 34 } );
 }

@@ -4,6 +4,10 @@
 #include "mclo/container/intrusive_forward_list_hook.hpp"
 
 #include <atomic>
+#include <concepts>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -126,6 +130,8 @@ namespace mclo
 
 		/// @brief Atomically removes and returns the element at the front of the list.
 		/// @return A pointer to the removed element, or @c nullptr if the list was empty.
+		/// @warning Because nodes are linked via untagged raw pointers, concurrent calls to @c pop_front from multiple
+		/// threads require external ABA and lifetime protection (e.g. a single consumer or safe memory reclamation).
 		[[nodiscard]] pointer pop_front() noexcept
 		{
 			hook_type* head = m_head.load( std::memory_order_acquire );
@@ -134,7 +140,7 @@ namespace mclo
 			{
 				hook_type* const next = head->m_next;
 
-				if ( m_head.compare_exchange_weak( head, next, std::memory_order_acquire, std::memory_order_relaxed ) )
+				if ( m_head.compare_exchange_weak( head, next, std::memory_order_acquire, std::memory_order_acquire ) )
 				{
 					// Detach the node from the list
 					head->m_next = nullptr;
