@@ -448,8 +448,9 @@ namespace mclo::detail
 			construction_guard guard{ m_storage, 0 };
 			for ( std::size_t slot = 0; slot < Size; ++slot )
 			{
-				MCLO_ASSUME( slot_data_index[ slot ] != 0, "Data at slot should be non zero" );
-				const std::size_t data_index = slot_data_index[ slot ] - 1;
+				const std::size_t stored_index = slot_data_index[ slot ];
+				MCLO_ASSUME( stored_index != 0, "Data at slot should be non zero" );
+				const std::size_t data_index = stored_index - 1;
 				std::construct_at( std::addressof( m_storage[ slot ].m_value ), data[ data_index ] );
 				guard.constructed = slot + 1;
 			}

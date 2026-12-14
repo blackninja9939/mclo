@@ -121,6 +121,11 @@ namespace
 		{
 			return ( index % 3 ) == 0;
 		}
+		else if constexpr ( std::same_as<T, unscoped_enum> )
+		{
+			constexpr std::array values{ ue_neg, ue_zero, ue_pos };
+			return values[ index % values.size() ];
+		}
 		else if constexpr ( std::is_enum_v<T> )
 		{
 			return static_cast<T>( make_value<std::underlying_type_t<T>>( index ) );

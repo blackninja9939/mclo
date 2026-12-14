@@ -133,7 +133,7 @@ TEST_CASE( "string_buffer contains", "[string_buffer]" )
 
 	// View
 	CHECK( str.contains( std::string_view( "the world" ) ) );
-	CHECK( str.contains( std::string_view( "the orl" ) ) );
+	CHECK( str.contains( std::string_view( "he worl" ) ) );
 	CHECK( !str.contains( std::string_view( "yeet" ) ) );
 
 	// Character

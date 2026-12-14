@@ -257,26 +257,6 @@ namespace mclo::detail
 			}
 		}
 
-		template <typename VT, typename... CtorArgs>
-		void emplace_target( CtorArgs&&... args )
-		{
-			if constexpr ( is_nullable_target<VT> )
-			{
-				VT target( std::forward<CtorArgs>( args )... );
-				if ( target == nullptr )
-				{
-					return;
-				}
-				construct_target<VT>( reinterpret_cast<generic_fn>( &do_invoke<VT> ), std::move( target ) );
-			}
-			else
-			{
-				construct_target<VT>(
-					reinterpret_cast<generic_fn>( &do_invoke<VT> ), std::forward<CtorArgs>( args )...
-				);
-			}
-		}
-
 	protected:
 		R invoke_target( Args&&... args ) const noexcept( IsNoexcept )
 		{
@@ -301,11 +281,12 @@ namespace mclo::detail
 				!std::is_same_v<std::remove_cvref_t<F>, Derived>
 				&& !std::is_same_v<std::remove_cvref_t<F>, move_only_function_impl>
 				&& !mclo::specialization_of<std::remove_cvref_t<F>, std::in_place_type_t>
-				&& is_callable_from<std::decay_t<F>> && std::is_constructible_v<std::decay_t<F>, F>
+				&& is_callable_from<std::decay_t<F>>
 			)
 		move_only_function_impl( F&& f )
 		{
 			using VT = std::decay_t<F>;
+			static_assert( std::is_constructible_v<VT, F> );
 			if constexpr ( is_nullable_target<VT> )
 			{
 				if ( f == nullptr )
@@ -317,23 +298,26 @@ namespace mclo::detail
 		}
 
 		template <typename T, typename... CtorArgs>
-			requires(
-				std::is_constructible_v<std::decay_t<T>, CtorArgs...> && is_callable_from<std::decay_t<T>>
-				&& std::is_same_v<std::decay_t<T>, T>
-			)
+			requires( std::is_constructible_v<std::decay_t<T>, CtorArgs...> && is_callable_from<std::decay_t<T>> )
 		explicit move_only_function_impl( std::in_place_type_t<T>, CtorArgs&&... args )
 		{
-			emplace_target<std::decay_t<T>>( std::forward<CtorArgs>( args )... );
+			using VT = std::decay_t<T>;
+			static_assert( std::is_same_v<VT, T> );
+			construct_target<VT>( reinterpret_cast<generic_fn>( &do_invoke<VT> ), std::forward<CtorArgs>( args )... );
 		}
 
 		template <typename T, typename U, typename... CtorArgs>
 			requires(
 				std::is_constructible_v<std::decay_t<T>, std::initializer_list<U>&, CtorArgs...>
-				&& is_callable_from<std::decay_t<T>> && std::is_same_v<std::decay_t<T>, T>
+				&& is_callable_from<std::decay_t<T>>
 			)
 		explicit move_only_function_impl( std::in_place_type_t<T>, std::initializer_list<U> il, CtorArgs&&... args )
 		{
-			emplace_target<std::decay_t<T>>( il, std::forward<CtorArgs>( args )... );
+			using VT = std::decay_t<T>;
+			static_assert( std::is_same_v<VT, T> );
+			construct_target<VT>(
+				reinterpret_cast<generic_fn>( &do_invoke<VT> ), il, std::forward<CtorArgs>( args )...
+			);
 		}
 
 		void swap( Derived& other ) noexcept

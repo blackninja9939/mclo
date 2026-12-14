@@ -98,3 +98,7 @@
 
 /// @brief An object is explicitly moved to itself.
 #define MCLO_WARNING_SELF_MOVE MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wself-move" )
+
+/// @brief A deprecated entity is used.
+#define MCLO_WARNING_DEPRECATED                                                                                        \
+	MCLO_DETAIL_MSVC_DISABLE_WARNING( 4996 ) MCLO_DETAIL_GCC_COMPAT_DISABLE_WARNING( "-Wdeprecated-declarations" )

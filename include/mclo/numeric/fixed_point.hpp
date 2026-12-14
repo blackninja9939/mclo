@@ -3,6 +3,7 @@
 #include "mclo/debug/assert.hpp"
 #include "mclo/numeric/128_bit_integer.hpp"
 #include "mclo/numeric/standard_integer_type.hpp"
+#include "mclo/platform/warnings.hpp"
 #include "mclo/utility/from_underlying.hpp"
 
 #include <climits>
@@ -531,8 +532,10 @@ public:
 	static constexpr bool has_infinity = false;
 	static constexpr bool has_quiet_NaN = false;
 	static constexpr bool has_signaling_NaN = false;
+	MCLO_DISABLE_WARNINGS( MCLO_WARNING_DEPRECATED )
 	static constexpr std::float_denorm_style has_denorm = std::denorm_absent;
 	static constexpr bool has_denorm_loss = false;
+	MCLO_RESTORE_WARNINGS
 	static constexpr std::float_round_style round_style = std::round_toward_zero;
 	static constexpr bool is_iec559 = false;
 	static constexpr bool is_bounded = true;
