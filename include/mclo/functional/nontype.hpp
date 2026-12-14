@@ -1,8 +1,11 @@
 #pragma once
 
-#include <functional>
+#include <version>
 
 #if defined( __cpp_lib_function_ref ) && ( __cpp_lib_function_ref >= 202306L )
+
+#include <functional>
+#include <utility>
 
 namespace mclo
 {

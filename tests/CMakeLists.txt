@@ -76,6 +76,7 @@ add_executable( tests
 	"atomic_shared_ptr_tests.cpp"
 	"state_machine_tests.cpp"
 	"function_ref_tests.cpp"
+	"bind_tests.cpp"
 	"move_only_function_tests.cpp"
 )
 
