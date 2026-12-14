@@ -71,6 +71,7 @@ add_executable( tests
 	"unstable_erase_tests.cpp"
 	"triangular_layout_tests.cpp"
 	"shared_library_tests.cpp"
+	"preprocessor_tests.cpp"
 	"map_lookup_tests.cpp"
 	"atomic128_tests.cpp"
 	"atomic_shared_ptr_tests.cpp"
