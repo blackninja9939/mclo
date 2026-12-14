@@ -31,7 +31,7 @@ namespace mclo
 		inline namespace hashed_string_literals
 		{
 			/// @brief User-defined literal computing the compile-time hash of a string literal, e.g. @c "name"_hs.
-			[[nodiscard]] constexpr std::size_t operator"" _hs( const char* const str, const std::size_t len ) noexcept
+			[[nodiscard]] constexpr std::size_t operator""_hs( const char* const str, const std::size_t len ) noexcept
 			{
 				return mclo::constexpr_hash( str, len );
 			}

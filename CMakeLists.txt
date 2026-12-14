@@ -13,11 +13,13 @@ project(
 )
 
 set( CMAKE_COMPILE_WARNING_AS_ERROR ON )
-set( CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>" )
+if ( CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" )
+	set( CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>" )
+endif()
 
 # Internal compile options shared across all targets (not exported to consumers)
 add_library( mclo_compile_options INTERFACE )
-if ( MSVC )
+if ( CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" )
 	target_compile_options( mclo_compile_options INTERFACE
 		/W4
 		/Zc:__cplusplus
@@ -31,9 +33,16 @@ if ( MSVC )
 	)
 	target_compile_definitions( mclo_compile_options INTERFACE _CRT_SECURE_NO_WARNINGS )
 elseif( CMAKE_CXX_COMPILER_ID STREQUAL "GNU" )
-	target_compile_options( mclo_compile_options INTERFACE -Wno-attributes )
+	target_compile_options( mclo_compile_options INTERFACE -Wall -Wextra -Wno-attributes )
 elseif( CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
-	target_compile_options( mclo_compile_options INTERFACE -Wno-unknown-attributes )
+	if ( CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" )
+		target_compile_options( mclo_compile_options INTERFACE /W4 /wd5030 /w44062 -Wno-unknown-attributes )
+	else()
+		target_compile_options( mclo_compile_options INTERFACE -Wall -Wextra -Wno-unknown-attributes )
+	endif()
+	if ( WIN32 )
+		target_compile_definitions( mclo_compile_options INTERFACE _CRT_SECURE_NO_WARNINGS )
+	endif()
 endif()
 
 # Include sub-projects.

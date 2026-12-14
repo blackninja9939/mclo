@@ -134,18 +134,18 @@ namespace
 		non_movable( non_movable&& ) = delete;
 	};
 
-	non_movable make_non_movable();
-	int return_int( int );
-	void return_void( int );
+	using make_non_movable_fn = non_movable ( * )();
+	using return_int_fn = int ( * )( int );
+	using return_void_fn = void ( * )( int );
 
-	static_assert( mclo::invocable_r<int, decltype( return_int ), int> );
-	static_assert( mclo::invocable_r<double, decltype( return_int ), int> );
-	static_assert( mclo::invocable_r<void, decltype( return_void ), int> );
-	static_assert( mclo::invocable_r<void, decltype( return_int ), int> );
-	static_assert( mclo::invocable_r<const void, decltype( return_int ), int> );
-	static_assert( mclo::invocable_r<non_movable, decltype( make_non_movable )> );
-	static_assert( !mclo::invocable_r<int, decltype( return_void ), int> );
-	static_assert( !mclo::invocable_r<std::string, decltype( return_int ), int> );
-	static_assert( !mclo::invocable_r<int, decltype( return_int ), std::string> );
+	static_assert( mclo::invocable_r<int, return_int_fn, int> );
+	static_assert( mclo::invocable_r<double, return_int_fn, int> );
+	static_assert( mclo::invocable_r<void, return_void_fn, int> );
+	static_assert( mclo::invocable_r<void, return_int_fn, int> );
+	static_assert( mclo::invocable_r<const void, return_int_fn, int> );
+	static_assert( mclo::invocable_r<non_movable, make_non_movable_fn> );
+	static_assert( !mclo::invocable_r<int, return_void_fn, int> );
+	static_assert( !mclo::invocable_r<std::string, return_int_fn, int> );
+	static_assert( !mclo::invocable_r<int, return_int_fn, std::string> );
 	static_assert( !mclo::invocable_r<void, int> );
 }

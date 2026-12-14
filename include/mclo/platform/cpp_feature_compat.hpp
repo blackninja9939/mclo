@@ -1,8 +1,16 @@
 #pragma once
 
+#include "mclo/platform/compiler_detection.hpp"
+#include "mclo/platform/warnings.hpp"
+
 #ifdef __cpp_static_call_operator
+#if defined( MCLO_COMPILER_CLANG ) && __cplusplus < 202302L
+#define MCLO_DETAIL_STATIC_CALL_OPERATOR MCLO_DISABLE_WARNINGS( MCLO_WARNING_CPP23_EXTENSIONS ) static
+#define MCLO_DETAIL_CONST_CALL_OPERATOR MCLO_RESTORE_WARNINGS
+#else
 #define MCLO_DETAIL_STATIC_CALL_OPERATOR static
 #define MCLO_DETAIL_CONST_CALL_OPERATOR
+#endif
 #else
 #define MCLO_DETAIL_STATIC_CALL_OPERATOR
 #define MCLO_DETAIL_CONST_CALL_OPERATOR const

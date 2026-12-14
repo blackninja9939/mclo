@@ -6,17 +6,6 @@
 
 #include "mclo/numeric/bit.hpp"
 
-namespace
-{
-	constexpr std::uint32_t make_test_value()
-	{
-		std::uint32_t value = 0b101010;
-		value <<= 16;
-		value += 0b010101;
-		return value;
-	}
-}
-
 TEST_CASE( "byteswap", "[bit]" )
 {
 	constexpr std::uint32_t value = 0b00000000001010100000000000010101;

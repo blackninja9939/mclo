@@ -122,7 +122,7 @@ namespace
 		{
 			source = original;
 			const auto result = Algorithm::sort( source, output, KeyExtractor{} );
-			auto* const sorted_data = result == mclo::radix_sort_result::in_output ? output.data() : source.data();
+			auto* sorted_data = result == mclo::radix_sort_result::in_output ? output.data() : source.data();
 			benchmark::DoNotOptimize( sorted_data );
 			benchmark::ClobberMemory();
 		}

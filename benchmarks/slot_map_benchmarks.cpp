@@ -22,7 +22,7 @@ namespace
 		{
 			for ( auto& data : map )
 			{
-				benchmark::DoNotOptimize( data );
+				benchmark::DoNotOptimize( data.second );
 			}
 		}
 	}

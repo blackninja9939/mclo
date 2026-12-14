@@ -2,7 +2,6 @@
 
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/arch_detection.hpp"
-#include "mclo/platform/attributes.hpp"
 #include "mclo/platform/compiler_detection.hpp"
 
 #include <atomic>
@@ -18,15 +17,6 @@
 #define MCLO_HAS_ATOMIC128 0
 #endif
 
-// On x86-64 the 128-bit atomic lowers to the cmpxchg16b instruction which the build does not enable globally, so
-// request it per-function to keep the operation inline rather than emitting a libatomic call. ARM64 lowers to
-// ldaxp/stlxp (or casp with LSE) without any extra target feature.
-#if defined( MCLO_ARCH_X86 ) && defined( MCLO_ARCH_64BIT )
-#define MCLO_DETAIL_ATOMIC128_TARGET MCLO_TARGET_FEATURE( "cx16" )
-#else
-#define MCLO_DETAIL_ATOMIC128_TARGET
-#endif
-
 #if MCLO_HAS_ATOMIC128 && defined( MCLO_COMPILER_MSVC )
 #include <intrin.h>
 #endif
@@ -35,7 +25,7 @@ namespace mclo
 {
 	namespace detail
 	{
-#if defined( MCLO_COMPILER_GCC_COMPATIBLE ) && MCLO_HAS_ATOMIC128
+#if defined( MCLO_COMPILER_GCC_COMPATIBLE ) && defined( MCLO_ARCH_ARM ) && MCLO_HAS_ATOMIC128
 		__extension__ using storage128 = unsigned __int128;
 		static_assert( sizeof( storage128 ) == 16 );
 
@@ -135,6 +125,22 @@ namespace mclo
 			( void )order;
 			return _InterlockedCompareExchange128( target, high, low, comparand );
 #endif
+		}
+#elif defined( MCLO_COMPILER_GCC_COMPATIBLE ) && defined( MCLO_ARCH_X86 ) && MCLO_HAS_ATOMIC128
+		// Emit lock cmpxchg16b directly so GCC and Clang inline it on x86-64 without requiring -mcx16 globally or
+		// linking libatomic (which does not exist on Windows). lock cmpxchg16b is always a full barrier.
+		[[nodiscard]] inline bool atomic128_compare_exchange_x64(
+			storage128* const destination, const storage128 desired, storage128& expected
+		) noexcept
+		{
+			bool succeeded;
+			__asm__ __volatile__(
+				"lock cmpxchg16b %1"
+				: "=@ccz"( succeeded ), "+m"( *destination ), "+a"( expected.m_low ), "+d"( expected.m_high )
+				: "b"( desired.m_low ), "c"( desired.m_high )
+				: "memory"
+			);
+			return succeeded;
 		}
 #endif
 	}
@@ -299,14 +305,11 @@ namespace mclo
 			}
 		}
 
-		MCLO_DETAIL_ATOMIC128_TARGET [[nodiscard]] detail::storage128 load_storage(
-			const std::memory_order order
-		) const noexcept
+		[[nodiscard]] detail::storage128 load_storage( const std::memory_order order ) const noexcept
 		{
 #if defined( MCLO_COMPILER_MSVC ) || defined( MCLO_ARCH_X86 )
 			detail::storage128 expected{};
 			// A compare against zero never modifies the storage, it just reads the current value into expected.
-			// On x86-64 GCC/Clang, using CAS directly guarantees inline cmpxchg16b without linking libatomic.
 			( void )compare_exchange_storage( expected, detail::storage128{}, order, order );
 			return expected;
 #else
@@ -314,9 +317,7 @@ namespace mclo
 #endif
 		}
 
-		MCLO_DETAIL_ATOMIC128_TARGET void store_storage(
-			const detail::storage128 desired, const std::memory_order order
-		) noexcept
+		void store_storage( const detail::storage128 desired, const std::memory_order order ) noexcept
 		{
 #if defined( MCLO_COMPILER_MSVC ) || defined( MCLO_ARCH_X86 )
 			detail::storage128 expected = load_storage( std::memory_order_relaxed );
@@ -328,7 +329,7 @@ namespace mclo
 #endif
 		}
 
-		MCLO_DETAIL_ATOMIC128_TARGET [[nodiscard]] detail::storage128 exchange_storage(
+		[[nodiscard]] detail::storage128 exchange_storage(
 			const detail::storage128 desired, const std::memory_order order
 		) noexcept
 		{
@@ -343,18 +344,22 @@ namespace mclo
 #endif
 		}
 
-		MCLO_DETAIL_ATOMIC128_TARGET bool compare_exchange_storage(
+		bool compare_exchange_storage(
 			detail::storage128& expected,
 			const detail::storage128 desired,
 			const std::memory_order success,
 			const std::memory_order failure
 		) const noexcept
 		{
-#ifdef MCLO_COMPILER_MSVC
+#if defined( MCLO_COMPILER_MSVC )
 			return detail::atomic128_compare_exchange(
 					   &m_storage, desired, &expected, detail::strongest_memory_order( success, failure )
 				   )
 				!= 0;
+#elif defined( MCLO_ARCH_X86 )
+			( void )success;
+			( void )failure;
+			return detail::atomic128_compare_exchange_x64( &m_storage, desired, expected );
 #else
 			return __atomic_compare_exchange_n(
 				&m_storage,
@@ -370,5 +375,3 @@ namespace mclo
 		alignas( 16 ) mutable detail::storage128 m_storage{};
 	};
 }
-
-#undef MCLO_DETAIL_ATOMIC128_TARGET

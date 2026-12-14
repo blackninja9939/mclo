@@ -69,7 +69,6 @@ TEMPLATE_LIST_TEST_CASE( "string_flyweight assign value", "[string_flyweight]", 
 TEMPLATE_LIST_TEST_CASE( "string_flyweight swap", "[string_flyweight]", mclo::meta::char_types )
 {
 	using test_string = mclo::basic_string_flyweight<struct test_domain, TestType>;
-	using view = typename test_string::view;
 
 	test_string handle( hello_world<TestType> );
 	test_string handle2( bye_world<TestType> );

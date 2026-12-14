@@ -935,12 +935,7 @@ namespace mclo
 		}
 
 		template <typename T2>
-			requires(
-				!detail::is_expected_specialization<T2> && !detail::is_unexpected_specialization<T2>
-				&& requires( const T& v1, const T2& v2 ) {
-					   { v1 == v2 } -> std::convertible_to<bool>;
-				   }
-			)
+			requires( !detail::is_expected_specialization<T2> && !detail::is_unexpected_specialization<T2> )
 		[[nodiscard]] friend constexpr bool operator==( const expected& lhs, const T2& val )
 		{
 			return lhs.has_value() && static_cast<bool>( *lhs == val );

@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "mclo/memory/copy_on_write.hpp"
+#include "mclo/platform/warnings.hpp"
 
 #include "mclo/allocator/arena_allocator.hpp"
 
@@ -368,7 +369,9 @@ TEST_CASE( "copy_on_write, self move assign, no change", "[copy_on_write]" )
 {
 	mclo::copy_on_write<int> cow( 42 );
 
+	MCLO_DISABLE_WARNINGS( MCLO_WARNING_SELF_MOVE )
 	cow = std::move( cow );
+	MCLO_RESTORE_WARNINGS
 
 	CHECK( *cow == 42 );
 	CHECK( cow.use_count() == 1 );

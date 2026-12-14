@@ -60,7 +60,7 @@ namespace
 
 	struct not_an_enum
 	{
-		static constexpr int enum_size = 4;
+		[[maybe_unused]] static constexpr int enum_size = 4;
 	};
 	static_assert( !mclo::has_enum_size<not_an_enum> );
 

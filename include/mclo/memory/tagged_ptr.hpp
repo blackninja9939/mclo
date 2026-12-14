@@ -162,7 +162,7 @@ namespace mclo
 			}
 			else
 			{
-				return std::bit_width( pack_tag_unchecked( tag ) ) <= total_free_bits;
+				return static_cast<std::size_t>( std::bit_width( pack_tag_unchecked( tag ) ) ) <= total_free_bits;
 			}
 		}
 

@@ -70,7 +70,6 @@ TEMPLATE_LIST_TEST_CASE(
 	"packed_int_array fill constructed, all elements have value", "[packed_int_array]", test_types
 )
 {
-	using value_type = typename TestType::value_type;
 	constexpr auto max_val = TestType::max_value;
 
 	TestType arr( max_val );

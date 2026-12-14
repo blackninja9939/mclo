@@ -299,8 +299,9 @@ namespace mclo::detail
 		template <typename F>
 			requires(
 				!std::is_same_v<std::remove_cvref_t<F>, Derived>
+				&& !std::is_same_v<std::remove_cvref_t<F>, move_only_function_impl>
 				&& !mclo::specialization_of<std::remove_cvref_t<F>, std::in_place_type_t>
-				&& std::is_constructible_v<std::decay_t<F>, F> && is_callable_from<std::decay_t<F>>
+				&& is_callable_from<std::decay_t<F>> && std::is_constructible_v<std::decay_t<F>, F>
 			)
 		move_only_function_impl( F&& f )
 		{

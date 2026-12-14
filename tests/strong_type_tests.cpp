@@ -531,15 +531,17 @@ namespace
 		{
 		}
 
-		[[nodiscard]] friend throwing_int operator+( const throwing_int& lhs, const throwing_int& rhs )
+		[[maybe_unused]] [[nodiscard]] friend throwing_int operator+( const throwing_int& lhs, const throwing_int& rhs )
 		{
 			return throwing_int{ lhs.value + rhs.value };
 		}
-		[[nodiscard]] friend bool operator==( const throwing_int& lhs, const throwing_int& rhs )
+		[[maybe_unused]] [[nodiscard]] friend bool operator==( const throwing_int& lhs, const throwing_int& rhs )
 		{
 			return lhs.value == rhs.value;
 		}
-		[[nodiscard]] friend std::strong_ordering operator<=>( const throwing_int& lhs, const throwing_int& rhs )
+		[[maybe_unused]] [[nodiscard]] friend std::strong_ordering operator<=>(
+			const throwing_int& lhs, const throwing_int& rhs
+		)
 		{
 			return lhs.value <=> rhs.value;
 		}

@@ -17,11 +17,11 @@ namespace
 TEST_CASE( "xoshiro256plusplus expected output", "[random]" )
 {
 	mclo::xoshiro256plusplus xoshiro( test_seed );
-	CHECK( xoshiro() == 437095814655224680 );
-	CHECK( xoshiro() == 8127161015984454572 );
-	CHECK( xoshiro() == 18128670339019551454 );
-	CHECK( xoshiro() == 254746599813523466 );
-	CHECK( xoshiro() == 6010839568078443526 );
+	CHECK( xoshiro() == 437095814655224680ull );
+	CHECK( xoshiro() == 8127161015984454572ull );
+	CHECK( xoshiro() == 18128670339019551454ull );
+	CHECK( xoshiro() == 254746599813523466ull );
+	CHECK( xoshiro() == 6010839568078443526ull );
 }
 
 TEST_CASE( "xoshiro256plusplus discard skips to expected output", "[random]" )

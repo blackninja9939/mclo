@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "mclo/memory/flexible_array.hpp"
+#include "mclo/platform/warnings.hpp"
 
 #include "mclo/allocator/arena_allocator.hpp"
 #include "mclo/container/span.hpp"
@@ -352,7 +353,9 @@ TEST_CASE( "flexible_array copy self assignment is safe", "[flexible_array]" )
 	arr[ 0 ] = 42;
 	arr[ 1 ] = 43;
 
+	MCLO_DISABLE_WARNINGS( MCLO_WARNING_SELF_ASSIGN )
 	arr = arr;
+	MCLO_RESTORE_WARNINGS
 
 	CHECK( arr.size() == 2 );
 	CHECK( arr[ 0 ] == 42 );
@@ -446,7 +449,9 @@ TEST_CASE( "flexible_array move self assignment is safe", "[flexible_array]" )
 	mclo::flexible_array<int> arr( 2 );
 	arr[ 0 ] = 42;
 
+	MCLO_DISABLE_WARNINGS( MCLO_WARNING_SELF_MOVE )
 	arr = std::move( arr );
+	MCLO_RESTORE_WARNINGS
 
 	CHECK( arr.size() == 2 );
 	CHECK( arr[ 0 ] == 42 );

@@ -81,9 +81,9 @@ TEST_CASE( "circular_buffer push front contains value", "[circular_buffer]" )
 TEST_CASE( "circular_buffer push back over capacity overwrites", "[circular_buffer]" )
 {
 	mclo::circular_buffer<int> buffer( 5 );
-	for ( int i = 0; i <= buffer.capacity(); ++i )
+	for ( std::size_t i = 0; i <= buffer.capacity(); ++i )
 	{
-		buffer.push_back( i );
+		buffer.push_back( static_cast<int>( i ) );
 	}
 
 	check_equals( buffer, { 1, 2, 3, 4, 5 } );

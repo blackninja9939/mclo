@@ -89,3 +89,12 @@
 /// @brief Code is unreachable.
 #define MCLO_WARNING_UNREACHABLE_CODE                                                                                  \
 	MCLO_DETAIL_MSVC_DISABLE_WARNING( 4702 ) MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wunreachable-code" )
+
+/// @brief A C++23 language extension is used while compiling in an earlier standard mode.
+#define MCLO_WARNING_CPP23_EXTENSIONS MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wc++23-extensions" )
+
+/// @brief An object is explicitly assigned to itself.
+#define MCLO_WARNING_SELF_ASSIGN MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wself-assign-overloaded" )
+
+/// @brief An object is explicitly moved to itself.
+#define MCLO_WARNING_SELF_MOVE MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wself-move" )

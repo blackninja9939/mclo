@@ -48,10 +48,11 @@ namespace
 		// Push values
 		std::vector<int> pushed_values;
 		pushed_values.reserve( value_count );
-		for ( int index = 0; index < value_count; ++index )
+		for ( std::size_t index = 0; index < value_count; ++index )
 		{
-			queue.push( index );
-			pushed_values.push_back( index );
+			const int value = static_cast<int>( index );
+			queue.push( value );
+			pushed_values.push_back( value );
 		}
 
 		// Pop from own queue until queue is empty
@@ -64,7 +65,7 @@ namespace
 		}
 
 		// Join thief threads and collect their stolen values
-		for ( int i = 0; i < num_thieves; ++i )
+		for ( std::size_t i = 0; i < num_thieves; ++i )
 		{
 			thief& t = thieves[ i ];
 			t.m_thread.join();

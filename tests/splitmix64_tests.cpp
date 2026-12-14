@@ -17,19 +17,19 @@ namespace
 TEST_CASE( "splitmix64 expected output", "[random]" )
 {
 	mclo::splitmix64 splitmix( test_seed );
-	CHECK( splitmix() == 6457827717110365317 );
-	CHECK( splitmix() == 3203168211198807973 );
-	CHECK( splitmix() == 9817491932198370423 );
-	CHECK( splitmix() == 4593380528125082431 );
-	CHECK( splitmix() == 16408922859458223821 );
+	CHECK( splitmix() == 6457827717110365317ull );
+	CHECK( splitmix() == 3203168211198807973ull );
+	CHECK( splitmix() == 9817491932198370423ull );
+	CHECK( splitmix() == 4593380528125082431ull );
+	CHECK( splitmix() == 16408922859458223821ull );
 }
 
 TEST_CASE( "splitmix64 discard skips to expected output", "[random]" )
 {
 	mclo::splitmix64 splitmix( test_seed );
 	splitmix.discard( 3 );
-	CHECK( splitmix() == 4593380528125082431 );
-	CHECK( splitmix() == 16408922859458223821 );
+	CHECK( splitmix() == 4593380528125082431ull );
+	CHECK( splitmix() == 16408922859458223821ull );
 }
 
 TEST_CASE( "splitmix64 seed resets to expected output", "[random]" )

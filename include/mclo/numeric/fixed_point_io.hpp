@@ -71,7 +71,7 @@ namespace mclo
 		/// reproduces those digits exactly for either base while only ever holding remainder * 10 in the wider type.
 		template <standard_integral Rep, int Fraction, fixed_point_base Base>
 		void fixed_point_fill_fraction(
-			std::array<char, Fraction>& digits, const fixed_point<Rep, Fraction, Base> value
+			std::array<char, static_cast<std::size_t>( Fraction )>& digits, const fixed_point<Rep, Fraction, Base> value
 		) noexcept
 		{
 			using wide = fixed_point_wider_t<Rep>;
@@ -122,7 +122,7 @@ namespace mclo
 			}
 			else
 			{
-				std::array<char, Fraction> digits;
+				std::array<char, static_cast<std::size_t>( Fraction )> digits;
 				fixed_point_fill_fraction( digits, value );
 
 				// Choose how many fractional digits to emit and round the kept digits half away from zero
