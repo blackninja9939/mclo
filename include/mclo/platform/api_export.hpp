@@ -18,31 +18,35 @@
 
 #if defined( MCLO_OS_WINDOWS ) && defined( MCLO_COMPILER_MSVC )
 
-/// @brief Marks a symbol as exported from a shared library.
-#define MCLO_API_EXPORT __declspec( dllexport )
-
-/// @brief Marks a symbol as imported from a shared library.
-#define MCLO_API_IMPORT __declspec( dllimport )
-
-/// @brief Marks a symbol as hidden, preventing it from being exported from a shared library.
-#define MCLO_API_HIDDEN
+#define MCLO_DETAIL_API_EXPORT __declspec( dllexport )
+#define MCLO_DETAIL_API_IMPORT __declspec( dllimport )
+#define MCLO_DETAIL_API_HIDDEN
 
 #elif defined( MCLO_OS_WINDOWS ) && defined( MCLO_COMPILER_GCC_COMPATIBLE )
 
-#define MCLO_API_EXPORT __attribute__( ( dllexport ) )
-#define MCLO_API_IMPORT __attribute__( ( dllimport ) )
-#define MCLO_API_HIDDEN
+#define MCLO_DETAIL_API_EXPORT __attribute__( ( dllexport ) )
+#define MCLO_DETAIL_API_IMPORT __attribute__( ( dllimport ) )
+#define MCLO_DETAIL_API_HIDDEN
 
 #elif defined( MCLO_COMPILER_GCC_COMPATIBLE )
 
-#define MCLO_API_EXPORT __attribute__( ( visibility( "default" ) ) )
-#define MCLO_API_IMPORT __attribute__( ( visibility( "default" ) ) )
-#define MCLO_API_HIDDEN __attribute__( ( visibility( "hidden" ) ) )
+#define MCLO_DETAIL_API_EXPORT __attribute__( ( visibility( "default" ) ) )
+#define MCLO_DETAIL_API_IMPORT __attribute__( ( visibility( "default" ) ) )
+#define MCLO_DETAIL_API_HIDDEN __attribute__( ( visibility( "hidden" ) ) )
 
 #else
 
-#define MCLO_API_EXPORT
-#define MCLO_API_IMPORT
-#define MCLO_API_HIDDEN
+#define MCLO_DETAIL_API_EXPORT
+#define MCLO_DETAIL_API_IMPORT
+#define MCLO_DETAIL_API_HIDDEN
 
 #endif
+
+/// @brief Marks a symbol as exported from a shared library.
+#define MCLO_API_EXPORT MCLO_DETAIL_API_EXPORT
+
+/// @brief Marks a symbol as imported from a shared library.
+#define MCLO_API_IMPORT MCLO_DETAIL_API_IMPORT
+
+/// @brief Marks a symbol as hidden, preventing it from being exported from a shared library.
+#define MCLO_API_HIDDEN MCLO_DETAIL_API_HIDDEN

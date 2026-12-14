@@ -55,17 +55,17 @@
 /// @brief Defined when compiling for the original Nintendo Switch.
 #define MCLO_OS_NINTENDO_SWITCH_1
 #endif
-#elif defined( __linux__ )
-/// @brief Defined when compiling for Linux.
-#define MCLO_OS_LINUX
 #elif defined( __ANDROID__ )
 /// @brief Defined when compiling for Android.
 #define MCLO_OS_ANDROID
+#elif defined( __linux__ )
+/// @brief Defined when compiling for Linux.
+#define MCLO_OS_LINUX
 #elif defined( __APPLE__ )
 /// @brief Defined when compiling for an Apple operating system (iOS or macOS).
 #define MCLO_OS_APPLE
 #include <TargetConditionals.h>
-#if TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
+#if TARGET_OS_IPHONE || TARGET_OS_SIMULATOR
 /// @brief Defined when compiling for iOS, including the iOS simulator.
 #define MCLO_OS_IOS
 #elif TARGET_OS_MAC

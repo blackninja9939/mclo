@@ -203,3 +203,55 @@ TEST_CASE( "two shared_library handles, swap, exchanges modules", "[shared_libra
 	CHECK( empty.is_loaded() );
 	CHECK( empty.path() == module_path );
 }
+
+TEST_CASE( "loaded shared_library, load missing path, leaves existing module intact", "[shared_library]" )
+{
+	mclo::shared_library library{ module_path };
+	const auto original_handle = library.native_handle();
+	const std::filesystem::path missing = module_path.parent_path() / "does_not_exist.dll";
+
+	const auto result = library.load( missing );
+
+	CHECK_FALSE( result.has_value() );
+	CHECK( library.is_loaded() );
+	CHECK( library.native_handle() == original_handle );
+	CHECK( library.path() == module_path );
+}
+
+TEST_CASE( "loaded shared_library, get and has with nullptr name, fail safely", "[shared_library]" )
+{
+	const mclo::shared_library library{ module_path };
+
+	CHECK_FALSE( library.get<add_signature>( nullptr ).has_value() );
+	CHECK_FALSE( library.has( nullptr ) );
+}
+
+TEST_CASE( "empty shared_library, get and has, fail safely", "[shared_library]" )
+{
+	const mclo::shared_library library;
+
+	CHECK_FALSE( library.get<add_signature>( "mclo_test_add" ).has_value() );
+	CHECK_FALSE( library.has( "mclo_test_add" ) );
+}
+
+TEST_CASE( "shared_symbol, default construct compare and reset, track symbol state", "[shared_library]" )
+{
+	const mclo::shared_symbol<add_signature> empty_symbol;
+	CHECK_FALSE( static_cast<bool>( empty_symbol ) );
+	CHECK( empty_symbol == nullptr );
+
+	const mclo::shared_library library{ module_path };
+	auto first = library.get_shared<add_signature>( "mclo_test_add" );
+	auto second = library.get_shared<add_signature>( "mclo_test_add" );
+	REQUIRE( first.has_value() );
+	REQUIRE( second.has_value() );
+
+	CHECK( *first == *second );
+	CHECK_FALSE( *first == nullptr );
+
+	first->reset();
+
+	CHECK_FALSE( static_cast<bool>( *first ) );
+	CHECK( *first == nullptr );
+	CHECK_FALSE( first->library().is_loaded() );
+}

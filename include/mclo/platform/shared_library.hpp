@@ -1,8 +1,10 @@
 #pragma once
 
+#include "mclo/debug/assert.hpp"
 #include "mclo/enum/enum_set.hpp"
 #include "mclo/utility/expected.hpp"
 
+#include <concepts>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
@@ -60,11 +62,11 @@ namespace mclo
 
 		/// @brief Loads the module at the given path, replacing any currently owned module.
 		/// @details On success this object takes shared ownership of the newly loaded module. On failure this
-		/// object is left empty.
+		/// object is left unchanged.
 		/// @param path The filesystem path of the module to load.
 		/// @param flags Options controlling how the module is loaded.
 		/// @return Nothing on success, or the platform error code describing why loading failed.
-		expected<void, std::error_code> load(
+		[[nodiscard]] expected<void, std::error_code> load(
 			const std::filesystem::path& path, const shared_library_load_flags flags = {}
 		);
 
@@ -109,9 +111,9 @@ namespace mclo
 		/// was not found or no module is loaded.
 		template <typename T>
 			requires( std::is_function_v<T> || std::is_object_v<T> )
-		[[nodiscard]] expected<shared_symbol<T>, std::error_code> get_shared( const char* const name ) const
+		[[nodiscard]] expected<shared_symbol<T>, std::error_code> get_shared( const char* const name ) const noexcept
 		{
-			return get_symbol( name ).transform( [ this ]( void* const symbol ) {
+			return get_symbol( name ).transform( [ this ]( void* const symbol ) noexcept {
 				return shared_symbol<T>( *this, reinterpret_cast<T*>( symbol ) );
 			} );
 		}
@@ -212,30 +214,55 @@ namespace mclo
 			return m_symbol != nullptr;
 		}
 
+		/// @brief Releases the symbol reference and its ownership of the module.
+		void reset() noexcept
+		{
+			m_symbol = nullptr;
+			m_library.unload();
+		}
+
 		/// @brief Dereferences the exported variable.
 		/// @return A reference to the exported variable.
+		/// @pre The handle must not be empty.
 		[[nodiscard]] T& operator*() const noexcept
 			requires( std::is_object_v<T> )
 		{
+			MCLO_DEBUG_ASSERT( m_symbol != nullptr, "Dereferencing empty shared_symbol" );
 			return *m_symbol;
 		}
 
 		/// @brief Accesses members of the exported variable.
 		/// @return A pointer to the exported variable.
+		/// @pre The handle must not be empty.
 		[[nodiscard]] T* operator->() const noexcept
 			requires( std::is_object_v<T> )
 		{
+			MCLO_DEBUG_ASSERT( m_symbol != nullptr, "Accessing member through empty shared_symbol" );
 			return m_symbol;
 		}
 
 		/// @brief Invokes the exported function.
 		/// @param args The arguments to forward to the function.
 		/// @return The result of invoking the function.
+		/// @pre The handle must not be empty.
 		template <typename... Args>
-			requires( std::is_function_v<T> )
+			requires( std::is_function_v<T> && std::invocable<T*, Args...> )
 		decltype( auto ) operator()( Args&&... args ) const noexcept( std::is_nothrow_invocable_v<T*, Args...> )
 		{
+			MCLO_DEBUG_ASSERT( m_symbol != nullptr, "Invoking empty shared_symbol" );
 			return m_symbol( std::forward<Args>( args )... );
+		}
+
+		/// @brief Compares two shared symbols for equality by symbol pointer.
+		[[nodiscard]] friend bool operator==( const shared_symbol& lhs, const shared_symbol& rhs ) noexcept
+		{
+			return lhs.m_symbol == rhs.m_symbol;
+		}
+
+		/// @brief Compares a shared symbol against @c nullptr.
+		[[nodiscard]] friend bool operator==( const shared_symbol& lhs, std::nullptr_t ) noexcept
+		{
+			return lhs.m_symbol == nullptr;
 		}
 
 	private:
