@@ -527,3 +527,66 @@ TEST_CASE( "EmptySetAndEmptySet_Disjoint_ReturnsTrue", "[enum_set]" )
 
 	CHECK( empty.disjoint( empty ) );
 }
+
+TEST_CASE( "constexpr enum_set, fill and assign false, updates size and membership at compile time", "[enum_set]" )
+{
+	static constexpr auto make_constexpr_set = [] {
+		mclo::enum_set<test_enum> set;
+		set.fill();
+		set.assign( test_enum::third, false );
+		return set;
+	};
+	static constexpr auto constexpr_set = make_constexpr_set();
+
+	STATIC_CHECK( mclo::enum_set<test_enum>::max_size() == 5 );
+	STATIC_CHECK_FALSE( constexpr_set.full() );
+	STATIC_CHECK( constexpr_set.size() == 4 );
+	STATIC_CHECK_FALSE( constexpr_set.contains( test_enum::third ) );
+}
+
+TEST_CASE( "empty enum_set, fill, marks set full with max_size elements", "[enum_set]" )
+{
+	mclo::enum_set<test_enum> set;
+
+	set.fill();
+
+	CHECK( set.full() );
+	CHECK( set.size() == set.max_size() );
+}
+
+TEST_CASE( "enum_set, assign true and false, sets and clears targeted enumerators", "[enum_set]" )
+{
+	mclo::enum_set<test_enum> set{ test_enum::first };
+
+	set.assign( test_enum::second, true );
+	set.assign( test_enum::first, false );
+
+	CHECK( set.contains( test_enum::second ) );
+	CHECK_FALSE( set.contains( test_enum::first ) );
+}
+
+TEST_CASE( "two distinct enum_sets, std::hash, produce different hash values", "[enum_set]" )
+{
+	mclo::enum_set<test_enum> full_set;
+	full_set.fill();
+	const mclo::enum_set<test_enum> partial{ test_enum::second };
+
+	const std::size_t hash_full = std::hash<mclo::enum_set<test_enum>>{}( full_set );
+	const std::size_t hash_partial = std::hash<mclo::enum_set<test_enum>>{}( partial );
+
+	CHECK( hash_full != hash_partial );
+}
+
+TEST_CASE( "two enum_sets, swap, exchanges their contents", "[enum_set]" )
+{
+	mclo::enum_set<test_enum> first;
+	first.fill();
+	mclo::enum_set<test_enum> second{ test_enum::second };
+
+	using std::swap;
+	swap( first, second );
+
+	CHECK( second.full() );
+	CHECK( first.size() == 1 );
+	CHECK( first.contains( test_enum::second ) );
+}

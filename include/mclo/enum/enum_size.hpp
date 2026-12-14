@@ -12,7 +12,7 @@ namespace mclo
 		};
 
 		template <typename TEnum>
-		[[nodiscard]] constexpr auto member_enum_size()
+		[[nodiscard]] constexpr auto member_enum_size() noexcept
 		{
 			if constexpr ( requires { TEnum::enum_size; } )
 			{
@@ -34,8 +34,9 @@ namespace mclo
 	template <typename TEnum>
 	constexpr auto enum_size = detail::member_enum_size<TEnum>();
 
-	/// @brief Concept satisfied when @p TEnum provides a size through @ref enum_size.
+	/// @brief Concept satisfied when @p TEnum is an enumeration that provides a size through @ref enum_size.
 	/// @tparam TEnum The enumeration type to test.
 	template <typename TEnum>
-	concept has_enum_size = !std::same_as<std::decay_t<decltype( enum_size<TEnum> )>, detail::undefined_enum_size>;
+	concept has_enum_size =
+		std::is_enum_v<TEnum> && !std::same_as<std::decay_t<decltype( enum_size<TEnum> )>, detail::undefined_enum_size>;
 }

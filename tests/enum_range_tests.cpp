@@ -58,13 +58,48 @@ namespace
 	};
 	static_assert( !mclo::has_enum_size<enum_max_underlying> );
 
+	struct not_an_enum
+	{
+		static constexpr int enum_size = 4;
+	};
+	static_assert( !mclo::has_enum_size<not_an_enum> );
+
 	static_assert( std::ranges::random_access_range<mclo::enum_range<test_enum>> );
+	static_assert( std::ranges::borrowed_range<mclo::enum_range<test_enum>> );
+	static_assert( std::same_as<mclo::enum_range<test_enum>::iterator, mclo::enum_iterator<test_enum>> );
 }
 
 TEST_CASE( "enum_range over entire range", "[enum_range]" )
 {
 	const mclo::enum_range<test_enum> range;
 	CHECK_THAT( range, UnorderedRangeEquals( ALL_VALUES ) );
+}
+
+TEST_CASE( "temporary enum_range, std::ranges::find, returns valid iterator as borrowed range", "[enum_range]" )
+{
+	const auto found = std::ranges::find( mclo::enum_range<test_enum>{}, test_enum::third );
+
+	REQUIRE( found != mclo::enum_range<test_enum>{}.end() );
+	CHECK( *found == test_enum::third );
+}
+
+TEST_CASE( "enum_range with uint64_t underlying type, decrement and subtract, step backwards safely", "[enum_range]" )
+{
+	enum class wide_unsigned_enum : std::uint64_t
+	{
+		a = 0,
+		b = 1,
+		c = 2,
+		enum_size = 3,
+	};
+	const mclo::enum_range<wide_unsigned_enum> range;
+
+	auto it = range.end();
+	--it;
+	CHECK( *it == wide_unsigned_enum::c );
+
+	it -= 2;
+	CHECK( *it == wide_unsigned_enum::a );
 }
 
 TEST_CASE( "enum_range over inclusive pair", "[enum_range]" )

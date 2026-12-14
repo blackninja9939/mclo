@@ -99,3 +99,63 @@ TEST_CASE( "enum_bi_map with twenty entries, looking up absent keys, returns no 
 		CHECK( map.lookup_from_enum( key ) == value );
 	}
 }
+
+TEST_CASE( "lvalue range of string pairs, construct enum_bi_map, preserves caller strings", "[enum_bi_map]" )
+{
+	std::array<std::pair<test_enum, std::string>, 4> source{ {
+		{ test_enum::first, "alpha" },
+		{ test_enum::second, "beta" },
+		{ test_enum::third, "gamma" },
+		{ test_enum::fourth, "delta" },
+	} };
+
+	const mclo::enum_bi_map<test_enum, std::string> map( source );
+
+	CHECK( source[ 0 ].second == "alpha" );
+	CHECK( source[ 3 ].second == "delta" );
+	CHECK( map.lookup_from_enum( test_enum::second ) == "beta" );
+	CHECK( map.lookup_from_data( "gamma" ) == test_enum::third );
+}
+
+TEST_CASE(
+	"enum_bi_map from initializer_list, size iteration and equality, match range-constructed map", "[enum_bi_map]"
+)
+{
+	const std::array<std::pair<test_enum, std::string>, 4> source{ {
+		{ test_enum::first, "alpha" },
+		{ test_enum::second, "beta" },
+		{ test_enum::third, "gamma" },
+		{ test_enum::fourth, "delta" },
+	} };
+	const mclo::enum_bi_map<test_enum, std::string> from_range( source );
+
+	const mclo::enum_bi_map<test_enum, std::string> from_init{
+		{ test_enum::first, "alpha" },
+		{ test_enum::second, "beta" },
+		{ test_enum::third, "gamma" },
+		{ test_enum::fourth, "delta" },
+	};
+
+	CHECK( from_range == from_init );
+	CHECK( from_init.size() == 4 );
+	CHECK( std::distance( from_init.begin(), from_init.end() ) == 4 );
+}
+
+TEST_CASE( "enum_bi_map_linear with reordered input pairs, operator==, compares logically equal", "[enum_bi_map]" )
+{
+	static constexpr mclo::enum_bi_map_linear<test_enum, int> first{
+		{ test_enum::first, 1 },
+		{ test_enum::second, 2 },
+		{ test_enum::third, 3 },
+		{ test_enum::fourth, 4 },
+	};
+	static constexpr mclo::enum_bi_map_linear<test_enum, int> reordered{
+		{ test_enum::fourth, 4 },
+		{ test_enum::second, 2 },
+		{ test_enum::first, 1 },
+		{ test_enum::third, 3 },
+	};
+
+	STATIC_CHECK( first == reordered );
+	static_assert( noexcept( first.lookup_from_data( 2 ) ) );
+}

@@ -1,14 +1,16 @@
 #pragma once
 
-#include "mclo/concepts/always_false.hpp"
 #include "mclo/container/bitset.hpp"
 #include "mclo/enum/enum_size.hpp"
 #include "mclo/utility/to_underlying.hpp"
 
 #include <concepts>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <ranges>
 #include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -58,7 +60,7 @@ namespace mclo
 		/// @param range The range of enumerators to insert.
 		template <std::ranges::input_range Range>
 			requires( std::convertible_to<std::ranges::range_reference_t<Range>, value_type> )
-		constexpr enum_set( Range&& range ) noexcept
+		constexpr enum_set( Range&& range )
 			: enum_set( std::ranges::begin( range ), std::ranges::end( range ) )
 		{
 		}
@@ -133,7 +135,7 @@ namespace mclo
 		/// @param range The range of enumerators to insert.
 		template <std::ranges::input_range Range>
 			requires( std::convertible_to<std::ranges::range_reference_t<Range>, value_type> )
-		constexpr void insert( Range&& range ) noexcept
+		constexpr void insert( Range&& range )
 		{
 			insert( std::ranges::begin( range ), std::ranges::end( range ) );
 		}
@@ -271,7 +273,7 @@ namespace mclo
 		constexpr void for_each_set( std::invocable<value_type> auto func ) const noexcept
 		{
 			m_container.for_each_set( [ func = std::move( func ) ]( const size_type index ) {
-				func( static_cast<value_type>( index ) );
+				std::invoke( func, static_cast<value_type>( index ) );
 			} );
 		}
 
@@ -293,5 +295,17 @@ namespace mclo
 
 	private:
 		underlying_container m_container;
+	};
+}
+
+namespace std
+{
+	template <typename TEnum, TEnum SizeEnum>
+	struct hash<mclo::enum_set<TEnum, SizeEnum>>
+	{
+		[[nodiscard]] std::size_t operator()( const mclo::enum_set<TEnum, SizeEnum>& value ) const noexcept
+		{
+			return std::hash<typename mclo::enum_set<TEnum, SizeEnum>::underlying_container>{}( value.underlying() );
+		}
 	};
 }

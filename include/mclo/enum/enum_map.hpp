@@ -9,8 +9,11 @@
 
 #include <array>
 #include <compare>
+#include <concepts>
+#include <initializer_list>
 #include <iterator>
 #include <ranges>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -24,6 +27,9 @@ namespace mclo
 	template <typename TWrappedIterator, typename TEnum>
 	class enum_map_iterator
 	{
+		template <typename, typename>
+		friend class enum_map_iterator;
+
 		using wrapped_traits = std::iterator_traits<TWrappedIterator>;
 
 	public:
@@ -37,6 +43,16 @@ namespace mclo
 
 		/// @brief Constructs a singular iterator.
 		constexpr enum_map_iterator() noexcept = default;
+
+		/// @brief Converting constructor allowing @c iterator to convert to @c const_iterator.
+		template <typename OtherWrappedIterator>
+			requires( !std::same_as<OtherWrappedIterator, TWrappedIterator>
+					  && std::convertible_to<OtherWrappedIterator, TWrappedIterator> )
+		constexpr enum_map_iterator( const enum_map_iterator<OtherWrappedIterator, TEnum>& other ) noexcept
+			: m_it( other.m_it )
+			, m_index( other.m_index )
+		{
+		}
 
 		/// @brief Constructs an iterator wrapping @p it at logical position @p index.
 		/// @param it The underlying value-container iterator.
@@ -113,21 +129,6 @@ namespace mclo
 			return *this;
 		}
 
-		/// @brief Orders two iterators by their position.
-		[[nodiscard]] constexpr friend std::strong_ordering operator<=>(
-			const enum_map_iterator& lhs, const enum_map_iterator& rhs
-		) noexcept
-		{
-			return lhs.m_index <=> rhs.m_index;
-		}
-		/// @brief Compares two iterators for equality by position.
-		[[nodiscard]] constexpr friend bool operator==(
-			const enum_map_iterator& lhs, const enum_map_iterator& rhs
-		) noexcept
-		{
-			return lhs.m_index == rhs.m_index;
-		}
-
 		/// @brief Returns an iterator advanced @p diff entries from @p it.
 		[[nodiscard]] constexpr friend enum_map_iterator operator+(
 			const enum_map_iterator& it, const difference_type diff
@@ -153,18 +154,43 @@ namespace mclo
 			temp -= diff;
 			return temp;
 		}
-		/// @brief Returns the number of entries between @p lhs and @p rhs.
-		[[nodiscard]] constexpr friend difference_type operator-(
-			const enum_map_iterator& lhs, const enum_map_iterator& rhs
-		) noexcept
+
+		[[nodiscard]] constexpr difference_type index() const noexcept
 		{
-			return lhs.m_index - rhs.m_index;
+			return m_index;
 		}
 
 	private:
-		TWrappedIterator m_it;
-		difference_type m_index;
+		TWrappedIterator m_it{};
+		difference_type m_index = 0;
 	};
+
+	/// @brief Orders two @ref enum_map_iterator instances by their position.
+	template <typename LhsIt, typename RhsIt, typename TEnum>
+	[[nodiscard]] constexpr std::strong_ordering operator<=>(
+		const enum_map_iterator<LhsIt, TEnum>& lhs, const enum_map_iterator<RhsIt, TEnum>& rhs
+	) noexcept
+	{
+		return lhs.index() <=> rhs.index();
+	}
+
+	/// @brief Compares two @ref enum_map_iterator instances for equality by position.
+	template <typename LhsIt, typename RhsIt, typename TEnum>
+	[[nodiscard]] constexpr bool operator==(
+		const enum_map_iterator<LhsIt, TEnum>& lhs, const enum_map_iterator<RhsIt, TEnum>& rhs
+	) noexcept
+	{
+		return lhs.index() == rhs.index();
+	}
+
+	/// @brief Returns the number of entries between @p lhs and @p rhs.
+	template <typename LhsIt, typename RhsIt, typename TEnum>
+	[[nodiscard]] constexpr auto operator-(
+		const enum_map_iterator<LhsIt, TEnum>& lhs, const enum_map_iterator<RhsIt, TEnum>& rhs
+	) noexcept
+	{
+		return lhs.index() - rhs.index();
+	}
 
 	/// @brief A fixed-size associative container mapping every enumerator of @p TEnum to a value.
 	/// @details Backed by a @c std::array indexed directly by the enumerator's underlying value, giving O(1) access
@@ -233,12 +259,24 @@ namespace mclo
 		/// @brief Constructs a map from a range of key/value pairs, assigning each value to its key.
 		/// @param range The range of pairs.
 		template <std::ranges::input_range Range>
-			requires( std::convertible_to<std::ranges::range_reference_t<Range>, pair_type> )
+			requires(
+				!std::same_as<std::remove_cvref_t<Range>, enum_map>
+				&& std::convertible_to<std::ranges::range_reference_t<Range>, pair_type>
+			)
 		constexpr explicit enum_map( Range&& range )
 		{
-			for ( const auto& pair : range )
+			for ( auto&& entry : range )
 			{
-				operator[]( pair.first ) = pair.second;
+				if constexpr ( std::is_lvalue_reference_v<Range> )
+				{
+					pair_type pair = entry;
+					operator[]( pair.first ) = std::move( pair.second );
+				}
+				else
+				{
+					pair_type pair = std::move( entry );
+					operator[]( pair.first ) = std::move( pair.second );
+				}
 			}
 		}
 
@@ -257,30 +295,56 @@ namespace mclo
 			requires( std::convertible_to<std::iter_reference_t<It>, value_type> )
 		constexpr enum_map( It first, Sentinel last )
 		{
-			MCLO_DEBUG_ASSERT(
-				std::ranges::distance( first, last ) <= max_size,
-				"Iterator pair is over a range larger than this container's max size"
-			);
-			std::ranges::copy( first, last, m_container.begin() );
+			if constexpr ( std::sized_sentinel_for<Sentinel, It> )
+			{
+				MCLO_DEBUG_ASSERT(
+					static_cast<size_type>( last - first ) <= max_size,
+					"Iterator pair is over a range larger than this container's max size"
+				);
+			}
+			size_type index = 0;
+			for ( ; first != last; ++first, ++index )
+			{
+				MCLO_DEBUG_ASSERT( index < max_size, "Range size is larger than this container's max size" );
+				m_container[ index ] = *first;
+			}
 		}
 
 		/// @brief Constructs a map by copying values, in key order, from a range.
 		/// @param range The range of values.
 		/// @pre The range must contain no more than @ref size() values.
 		template <std::ranges::input_range Range>
-			requires( std::convertible_to<std::ranges::range_reference_t<Range>, value_type> )
+			requires(
+				!std::same_as<std::remove_cvref_t<Range>, enum_map>
+				&& std::convertible_to<std::ranges::range_reference_t<Range>, value_type>
+			)
 		constexpr explicit enum_map( Range&& range )
 		{
-			MCLO_DEBUG_ASSERT(
-				std::ranges::distance( range ) <= max_size, "Range size is larger than this container's max size"
-			);
-			std::ranges::copy( range, m_container.begin() );
+			if constexpr ( std::ranges::sized_range<Range> )
+			{
+				MCLO_DEBUG_ASSERT(
+					std::ranges::size( range ) <= max_size, "Range size is larger than this container's max size"
+				);
+			}
+			size_type index = 0;
+			for ( auto&& entry : range )
+			{
+				MCLO_DEBUG_ASSERT( index < max_size, "Range size is larger than this container's max size" );
+				if constexpr ( std::is_lvalue_reference_v<Range> )
+				{
+					m_container[ index++ ] = entry;
+				}
+				else
+				{
+					m_container[ index++ ] = std::move( entry );
+				}
+			}
 		}
 
 		/// @brief Constructs a map from exactly one value per key, in key order.
 		/// @param args One argument for each key, used to construct the corresponding value.
-		template <std::constructible_from<value_type>... Ts>
-			requires( sizeof...( Ts ) == max_size )
+		template <typename... Ts>
+			requires( sizeof...( Ts ) == max_size && ( std::constructible_from<value_type, Ts> && ... ) )
 		constexpr enum_map( Ts&&... args ) noexcept( ( std::is_nothrow_constructible_v<value_type, Ts> && ... ) )
 			: m_container{ static_cast<value_type>( std::forward<Ts>( args ) )... }
 		{
@@ -299,16 +363,42 @@ namespace mclo
 			return index_direct( static_cast<size_type>( key ) );
 		}
 
+		/// @brief Accesses the value mapped to @p key with bounds checking.
+		/// @param key The enumerator whose value to access.
+		/// @return A reference to the mapped value.
+		/// @throws std::out_of_range If @p key is outside [0, @ref size()).
+		[[nodiscard]] constexpr reference at( const key_type key )
+		{
+			const size_type index = static_cast<size_type>( key );
+			if ( index >= max_size )
+			{
+				throw std::out_of_range( "Enum key out of range" );
+			}
+			return m_container[ index ];
+		}
+		/// @copydoc at(const key_type)
+		[[nodiscard]] constexpr const_reference at( const key_type key ) const
+		{
+			const size_type index = static_cast<size_type>( key );
+			if ( index >= max_size )
+			{
+				throw std::out_of_range( "Enum key out of range" );
+			}
+			return m_container[ index ];
+		}
+
 		/// @brief Accesses the value at the raw underlying @p index, bypassing the enumerator cast.
 		/// @param index The zero-based index into the backing array.
 		/// @return A reference to the value at that index.
 		[[nodiscard]] constexpr reference index_direct( const size_type index ) noexcept
 		{
+			MCLO_DEBUG_ASSERT( index < max_size, "Index out of bounds" );
 			return m_container[ index ];
 		}
 		/// @copydoc index_direct(const size_type)
 		[[nodiscard]] constexpr const_reference index_direct( const size_type index ) const noexcept
 		{
+			MCLO_DEBUG_ASSERT( index < max_size, "Index out of bounds" );
 			return m_container[ index ];
 		}
 
@@ -343,10 +433,27 @@ namespace mclo
 			return m_container;
 		}
 
+		/// @brief Returns @c false (an @ref enum_map always contains @p SizeEnum > 0 entries).
+		[[nodiscard]] static constexpr bool empty() noexcept
+		{
+			return false;
+		}
+
 		/// @brief Returns the number of keys, which is always @p SizeEnum.
 		[[nodiscard]] static constexpr size_type size() noexcept
 		{
 			return max_size;
+		}
+
+		/// @brief Returns a pointer to the underlying contiguous value array.
+		[[nodiscard]] constexpr pointer data() noexcept
+		{
+			return m_container.data();
+		}
+		/// @copydoc data()
+		[[nodiscard]] constexpr const_pointer data() const noexcept
+		{
+			return m_container.data();
 		}
 
 		/// @brief Returns a reference to the value of the first key.
@@ -436,7 +543,7 @@ namespace mclo
 		}
 
 		/// @brief Lexicographically compares two maps by their values in key order.
-		constexpr auto operator<=>( const enum_map& other ) const = default;
+		[[nodiscard]] constexpr auto operator<=>( const enum_map& other ) const = default;
 
 	private:
 		container_type m_container{};

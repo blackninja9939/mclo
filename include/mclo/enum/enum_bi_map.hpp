@@ -1,16 +1,20 @@
 #pragma once
 
+#include "mclo/debug/assert.hpp"
 #include "mclo/enum/enum_map.hpp"
-#include "mclo/numeric/math.hpp"
 #include "mclo/numeric/standard_integer_type.hpp"
 #include "mclo/platform/cpp_feature_compat.hpp"
+#include "mclo/utility/to_underlying.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <numeric>
+#include <concepts>
+#include <initializer_list>
 #include <optional>
 #include <ranges>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
@@ -27,32 +31,56 @@ namespace mclo
 	class enum_bi_map_generic
 	{
 	public:
+		static_assert( std::is_enum_v<TEnum>, "TEnum must be an enumeration type" );
+		static_assert( mclo::to_underlying( SizeEnum ) > 0, "SizeEnum should be a positive value" );
+
 		using index_type = mclo::uint_least_t<std::bit_width( static_cast<std::size_t>( SizeEnum ) )>;
 		static constexpr index_type max_size = static_cast<index_type>( SizeEnum );
 		using data_pair = std::pair<TEnum, TValue>;
+		using storage_type = std::array<data_pair, max_size>;
+		using const_iterator = typename storage_type::const_iterator;
 
-		/// @brief Constructs the map from a range of exactly @p SizeEnum enumerator/value pairs.
-		/// @param init_data The range of @ref data_pair entries defining the mapping.
-		/// @pre @p init_data must contain exactly @ref max_size pairs, one per enumerator.
+		/// @brief Constructs the map from a sized range of exactly @p SizeEnum enumerator/value pairs.
+		/// @param init_data The range of @ref data_pair entries defining the mapping. Copies from lvalue ranges and
+		/// moves from rvalue ranges.
+		/// @pre @p init_data must contain exactly @ref max_size pairs, one per enumerator in [0, @p SizeEnum).
 		template <std::ranges::input_range Range>
-		constexpr enum_bi_map_generic( Range&& init_data )
+			requires(
+				std::ranges::sized_range<Range> && !std::same_as<std::remove_cvref_t<Range>, enum_bi_map_generic>
+				&& std::convertible_to<std::ranges::range_reference_t<Range>, data_pair>
+			)
+		constexpr explicit enum_bi_map_generic( Range&& init_data )
 		{
 			MCLO_DEBUG_ASSERT( std::ranges::size( init_data ) == max_size, "Invalid size for enum_bi_map" );
-			std::ranges::move( std::forward<Range>( init_data ), m_data_to_enum.begin() );
-			Traits::setup( m_data_to_enum );
-
-			for ( index_type index = 0; index < max_size; ++index )
+			if constexpr ( std::is_lvalue_reference_v<Range> )
 			{
-				const auto& [ e, str ] = m_data_to_enum[ index ];
-				m_enum_to_data_index[ e ] = index;
+				std::ranges::copy( init_data, m_data_to_enum.begin() );
 			}
+			else
+			{
+				std::ranges::move( init_data, m_data_to_enum.begin() );
+			}
+			finalize();
+		}
+
+		/// @brief Constructs the map from an initializer list of exactly @p SizeEnum enumerator/value pairs.
+		/// @param init_data The initializer list of @ref data_pair entries defining the mapping.
+		/// @pre @p init_data must contain exactly @ref max_size pairs, one per enumerator in [0, @p SizeEnum).
+		constexpr enum_bi_map_generic( const std::initializer_list<data_pair> init_data )
+		{
+			MCLO_DEBUG_ASSERT( init_data.size() == max_size, "Invalid size for enum_bi_map" );
+			std::ranges::copy( init_data, m_data_to_enum.begin() );
+			finalize();
 		}
 
 		/// @brief Looks up the enumerator associated with @p key.
 		/// @param key The value to search for.
 		/// @return The matching enumerator, or an empty optional if @p key is not present.
 		template <typename Key>
-		[[nodiscard]] constexpr std::optional<TEnum> lookup_from_data( const Key& key ) const noexcept
+		[[nodiscard]] constexpr std::optional<TEnum> lookup_from_data( const Key& key ) const noexcept(
+			noexcept( Traits::search( m_data_to_enum, key ) )
+			&& noexcept( static_cast<bool>( m_data_to_enum[ 0 ].second == key ) )
+		)
 		{
 			const auto it = Traits::search( m_data_to_enum, key );
 			if ( it == m_data_to_enum.end() || !( it->second == key ) ) [[unlikely]]
@@ -71,8 +99,69 @@ namespace mclo
 			return m_data_to_enum[ m_enum_to_data_index[ e ] ].second;
 		}
 
+		/// @brief Returns the number of mapped entries, which is always @p SizeEnum.
+		[[nodiscard]] static constexpr std::size_t size() noexcept
+		{
+			return max_size;
+		}
+
+		/// @brief Returns a const iterator to the first stored pair.
+		[[nodiscard]] constexpr const_iterator begin() const noexcept
+		{
+			return m_data_to_enum.begin();
+		}
+		/// @brief Returns a const iterator to the first stored pair.
+		[[nodiscard]] constexpr const_iterator cbegin() const noexcept
+		{
+			return m_data_to_enum.cbegin();
+		}
+
+		/// @brief Returns a const iterator past the last stored pair.
+		[[nodiscard]] constexpr const_iterator end() const noexcept
+		{
+			return m_data_to_enum.end();
+		}
+		/// @brief Returns a const iterator past the last stored pair.
+		[[nodiscard]] constexpr const_iterator cend() const noexcept
+		{
+			return m_data_to_enum.cend();
+		}
+
+		/// @brief Compares two bidirectional maps for logical mapping equality (independent of input order).
+		[[nodiscard]] constexpr bool operator==( const enum_bi_map_generic& other ) const noexcept(
+			noexcept( static_cast<bool>( std::declval<const TValue&>() == std::declval<const TValue&>() ) )
+		)
+			requires std::equality_comparable<TValue>
+		{
+			for ( index_type index = 0; index < max_size; ++index )
+			{
+				const auto key = static_cast<TEnum>( index );
+				if ( !( lookup_from_enum( key ) == other.lookup_from_enum( key ) ) )
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
 	private:
-		std::array<data_pair, max_size> m_data_to_enum{};
+		constexpr void finalize()
+		{
+			Traits::setup( m_data_to_enum );
+
+			std::array<bool, max_size> seen{};
+			for ( index_type index = 0; index < max_size; ++index )
+			{
+				const auto& [ enumerator, value ] = m_data_to_enum[ index ];
+				const auto raw_index = static_cast<std::size_t>( enumerator );
+				MCLO_DEBUG_ASSERT( raw_index < max_size, "Enumerator out of range for enum_bi_map" );
+				MCLO_DEBUG_ASSERT( !seen[ raw_index ], "Duplicate enumerator in enum_bi_map" );
+				seen[ raw_index ] = true;
+				m_enum_to_data_index[ enumerator ] = index;
+			}
+		}
+
+		storage_type m_data_to_enum{};
 		mclo::enum_map<TEnum, index_type, SizeEnum> m_enum_to_data_index;
 	};
 
@@ -83,7 +172,7 @@ namespace mclo
 			template <typename T, typename U>
 			[[nodiscard]] MCLO_STATIC_CALL_OPERATOR constexpr const U& operator()(
 				const std::pair<T, U>& pair
-			) MCLO_CONST_CALL_OPERATOR
+			) MCLO_CONST_CALL_OPERATOR noexcept
 			{
 				return pair.second;
 			}
@@ -92,12 +181,14 @@ namespace mclo
 		struct linear_search
 		{
 			template <typename Range>
-			static constexpr void setup( Range&& )
+			static constexpr void setup( Range&& ) noexcept
 			{
 			}
 
 			template <std::ranges::contiguous_range Range, typename Find>
-			[[nodiscard]] static constexpr auto search( Range&& range, const Find& find )
+			[[nodiscard]] static constexpr auto search( Range&& range, const Find& find ) noexcept(
+				noexcept( static_cast<bool>( std::ranges::begin( range )->second == find ) )
+			)
 			{
 				return std::ranges::find( std::forward<Range>( range ), find, pair_second{} );
 			}
@@ -112,7 +203,9 @@ namespace mclo
 			}
 
 			template <std::ranges::contiguous_range Range, typename Find>
-			[[nodiscard]] static constexpr auto search( Range&& range, const Find& find )
+			[[nodiscard]] static constexpr auto search( Range&& range, const Find& find ) noexcept(
+				noexcept( static_cast<bool>( std::ranges::begin( range )->second < find ) )
+			)
 			{
 				return std::ranges::lower_bound(
 					std::forward<Range>( range ), find, std::ranges::less{}, pair_second{}

@@ -4,7 +4,9 @@
 #include "mclo/enum/enum_size.hpp"
 #include "mclo/utility/to_underlying.hpp"
 
+#include <compare>
 #include <concepts>
+#include <cstddef>
 #include <iterator>
 #include <limits>
 #include <ranges>
@@ -14,28 +16,58 @@ namespace mclo
 {
 	namespace detail
 	{
-		template <std::integral T, std::integral U>
-		[[nodiscard]] constexpr bool is_safe_addition( const T lhs, const U rhs ) noexcept
+		template <std::integral T>
+		[[nodiscard]] constexpr bool is_safe_addition( const T lhs, const std::ptrdiff_t rhs ) noexcept
 		{
-			constexpr T max = std::numeric_limits<T>::max();
-			constexpr T min = std::numeric_limits<T>::min();
-			if ( rhs > 0 && lhs > max - rhs )
+			if constexpr ( std::is_unsigned_v<T> )
 			{
-				return false;
+				if ( rhs >= 0 )
+				{
+					return static_cast<std::size_t>( rhs )
+						<= static_cast<std::size_t>( std::numeric_limits<T>::max() - lhs );
+				}
+				const std::size_t magnitude = std::size_t{ 0 } - static_cast<std::size_t>( rhs );
+				return magnitude <= static_cast<std::size_t>( lhs );
 			}
-			if ( rhs < 0 && lhs < min - rhs )
+			else
 			{
-				return false;
+				using wider_t = std::conditional_t<( sizeof( T ) > sizeof( std::ptrdiff_t ) ), T, std::ptrdiff_t>;
+				const wider_t wide_lhs = static_cast<wider_t>( lhs );
+				const wider_t wide_rhs = static_cast<wider_t>( rhs );
+				if ( wide_rhs > 0 && wide_lhs > std::numeric_limits<wider_t>::max() - wide_rhs )
+				{
+					return false;
+				}
+				if ( wide_rhs < 0 && wide_lhs < std::numeric_limits<wider_t>::min() - wide_rhs )
+				{
+					return false;
+				}
+				const wider_t sum = wide_lhs + wide_rhs;
+				return sum >= std::numeric_limits<T>::min() && sum <= std::numeric_limits<T>::max();
 			}
-			return true;
 		}
 
 		template <typename TEnum>
 		constexpr TEnum enum_add( const TEnum value, const std::ptrdiff_t amount ) noexcept
 		{
-			const auto underlying = mclo::to_underlying( value );
+			using underlying_t = std::underlying_type_t<TEnum>;
+			const underlying_t underlying = mclo::to_underlying( value );
 			MCLO_DEBUG_ASSERT( is_safe_addition( underlying, amount ), "Addition would overflow" );
-			return static_cast<TEnum>( underlying + amount );
+			if constexpr ( std::is_unsigned_v<underlying_t> )
+			{
+				if ( amount >= 0 )
+				{
+					return static_cast<TEnum>( underlying + static_cast<underlying_t>( amount ) );
+				}
+				const std::size_t magnitude = std::size_t{ 0 } - static_cast<std::size_t>( amount );
+				return static_cast<TEnum>( underlying - static_cast<underlying_t>( magnitude ) );
+			}
+			else
+			{
+				using wider_t = std::
+					conditional_t<( sizeof( underlying_t ) > sizeof( std::ptrdiff_t ) ), underlying_t, std::ptrdiff_t>;
+				return static_cast<TEnum>( static_cast<wider_t>( underlying ) + static_cast<wider_t>( amount ) );
+			}
 		}
 	}
 
@@ -47,6 +79,8 @@ namespace mclo
 	class enum_iterator
 	{
 	public:
+		static_assert( std::is_enum_v<TEnum>, "TEnum must be an enumeration type" );
+
 		using iterator_category = std::random_access_iterator_tag;
 		using iterator_concept = std::random_access_iterator_tag;
 		using difference_type = std::ptrdiff_t;
@@ -181,10 +215,14 @@ namespace mclo
 	template <typename TEnum>
 	class enum_range : public std::ranges::view_interface<enum_range<TEnum>>
 	{
-		using iterator = enum_iterator<TEnum>;
-
 	public:
 		static_assert( std::is_enum_v<TEnum>, "TEnum must be an enumeration type" );
+
+		using value_type = TEnum;
+		using iterator = enum_iterator<TEnum>;
+		using const_iterator = iterator;
+		using difference_type = std::ptrdiff_t;
+		using size_type = std::size_t;
 
 		/// @brief Constructs a range spanning every enumerator, from @c 0 up to (but excluding) @ref enum_size.
 		/// @details Only available when @p TEnum opts in via @ref enum_size.
@@ -197,6 +235,7 @@ namespace mclo
 		/// @brief Constructs a range over the inclusive interval [@p first, @p last].
 		/// @param first The first enumerator in the range.
 		/// @param last The last enumerator in the range, included.
+		/// @pre @p last must be strictly less than the maximum representable value of @p TEnum's underlying type.
 		/// @warning This constructor is inclusive, so passing @ref enum_size as @p last includes the sentinel value;
 		/// prefer the default or @ref exclusive_enum_range constructor in that case.
 		constexpr enum_range( const TEnum first, const TEnum last ) noexcept
@@ -237,4 +276,10 @@ namespace mclo
 		iterator m_begin;
 		iterator m_end;
 	};
+}
+
+namespace std::ranges
+{
+	template <typename TEnum>
+	inline constexpr bool enable_borrowed_range<mclo::enum_range<TEnum>> = true;
 }
