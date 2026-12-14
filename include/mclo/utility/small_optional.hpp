@@ -2,275 +2,236 @@
 
 #include "mclo/concepts/derived_from.hpp"
 #include "mclo/debug/assert.hpp"
+#include "mclo/enum/enum_size.hpp"
+
+#include <bit>
 #include <compare>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace mclo
 {
 	namespace detail
 	{
-		enum class small_optional_natvis_type : std::uint8_t
-		{
-			unknown,
-			integer,
-			floating_point,
-		};
-
-		template <typename T>
-		constexpr small_optional_natvis_type natvis_type_for = small_optional_natvis_type::unknown;
-
-		template <typename T>
-			requires requires { T::natvis_type; }
-		constexpr small_optional_natvis_type natvis_type_for<T> = T::natvis_type;
-
-		template <typename Storage, typename T>
-		concept small_optional_storage_type = requires( Storage& storage, const Storage& c_storage, T value ) {
-			{ c_storage.has_value() } noexcept -> std::same_as<bool>;
-			{ storage.reset() } noexcept -> std::same_as<void>;
-			{ c_storage.get() } noexcept -> std::same_as<T>;
-			{ storage.set( value ) } noexcept -> std::same_as<void>;
-			requires std::copyable<Storage>;
-		};
+		template <typename Trait, typename Storage, typename T>
+		concept small_optional_trait = std::equality_comparable<Storage>
+			&& std::is_nothrow_copy_constructible_v<Storage> && std::is_nothrow_copy_assignable_v<Storage>
+			&& std::is_nothrow_swappable_v<Storage> && requires( const Storage storage, const T value ) {
+				   { Trait::sentinel_value } noexcept -> std::same_as<const Storage&>;
+				   { Trait::to_storage( value ) } noexcept -> std::same_as<Storage>;
+				   { Trait::from_storage( storage ) } noexcept -> std::same_as<T>;
+			   };
 	}
 
-	/// @brief Customization point defining how a value type is stored inside a @ref small_optional.
-	/// @details A specialisation must reserve one bit pattern of @p T as the empty sentinel and provide the storage
-	/// interface used by @ref small_optional: a @c has_value query, a @c reset that sets the sentinel, a @c get that
-	/// returns the stored value, and a @c set that stores a value. Specialisations are provided for integral, boolean,
-	/// floating point, pointer, enum and @c std::string_view types; specialise it for your own type to make it usable
-	/// with @ref small_optional.
-	/// @tparam T The value type to store.
+	/// @brief Requirements for @c small_optional storage and conversions.
+	/// @details Traits must define @c storage_type, a static constexpr @c sentinel_value of that type, and
+	/// noexcept static functions @c to_storage(T) and @c from_storage(storage_type) returning the storage and value
+	/// types respectively. Storage must support comparison with the sentinel, and supported values must
+	/// round-trip through the conversions unchanged.
+	/// @tparam Trait The traits type to check.
+	/// @tparam T The value type stored by @c small_optional.
+	template <typename Trait, typename T>
+	concept small_optional_trait = requires {
+		typename Trait::storage_type;
+		requires detail::small_optional_trait<Trait, typename Trait::storage_type, T>;
+	};
+
+	/// @brief Uses static casts for conversions and reserves @p Sentinel for the empty state.
+	/// @details The storage type is deduced from @p Sentinel and may differ from @p T.
+	/// @tparam T The value type stored by @c small_optional.
+	/// @tparam Sentinel The storage value representing an empty optional.
+	template <typename T, auto Sentinel>
+	struct sentinel_small_optional_traits
+	{
+		/// @brief The representation used to store values and the empty sentinel.
+		using storage_type = decltype( Sentinel );
+
+		/// @brief The storage value representing an empty optional.
+		static constexpr storage_type sentinel_value = Sentinel;
+
+		/// @brief Converts a value to its storage representation.
+		/// @param value The value to convert.
+		/// @return The storage representation of @p value.
+		[[nodiscard]] static constexpr storage_type to_storage( const T value ) noexcept
+		{
+			return static_cast<storage_type>( value );
+		}
+
+		/// @brief Converts a storage representation to its value.
+		/// @param value The storage representation to convert.
+		/// @return The value represented by @p value.
+		[[nodiscard]] static constexpr T from_storage( const storage_type value ) noexcept
+		{
+			return static_cast<T>( value );
+		}
+	};
+
+	/// @brief Reserves a floating-point bit pattern for the empty state.
+	/// @details The storage type is deduced from @p Sentinel and must match the size of IEEE 754 type @p T.
+	/// Uses @c std::bit_cast so the sentinel is compared by representation rather than floating-point equality.
+	/// @tparam T The floating-point value type stored by @c small_optional.
+	/// @tparam Sentinel The storage bit pattern representing an empty optional.
+	template <std::floating_point T, auto Sentinel>
+	struct float_small_optional_traits
+	{
+		/// @brief The representation used to store floating-point bits and the empty sentinel.
+		using storage_type = decltype( Sentinel );
+
+		static_assert( sizeof( T ) == sizeof( storage_type ) );
+		static_assert( std::numeric_limits<T>::is_iec559 );
+
+		/// @brief The storage bit pattern representing an empty optional.
+		static constexpr storage_type sentinel_value = Sentinel;
+
+		/// @brief Converts a floating-point value to its bit representation.
+		/// @param value The value to convert.
+		/// @return The bit representation of @p value.
+		[[nodiscard]] static constexpr storage_type to_storage( const T value ) noexcept
+		{
+			return std::bit_cast<storage_type>( value );
+		}
+
+		/// @brief Converts a bit representation to its floating-point value.
+		/// @param value The bit representation to convert.
+		/// @return The floating-point value represented by @p value.
+		[[nodiscard]] static constexpr T from_storage( const storage_type value ) noexcept
+		{
+			return std::bit_cast<T>( value );
+		}
+	};
+
+	/// @brief Specialize to define or override a type's default @c small_optional traits.
+	/// @details Specializations must satisfy @c small_optional_trait. Prefer inheriting from
+	/// @c sentinel_small_optional_traits or @c float_small_optional_traits when applicable.
+	/// @tparam T The value type stored by @c small_optional.
 	template <typename T>
-	struct small_optional_storage;
+	struct default_small_optional_traits;
 
+	/// @brief Reserves the maximum value of a non-boolean integral type for the empty state.
+	/// @tparam T The integral value type stored by @c small_optional.
 	template <std::integral T>
-	struct small_optional_storage<T>
+	struct default_small_optional_traits<T> : sentinel_small_optional_traits<T, std::numeric_limits<T>::max()>
 	{
-		static constexpr auto natvis_type = detail::small_optional_natvis_type::integer;
-
-		// If signed just narrow the negative range because two's compliment gives negatives one extra value and the
-		// uniformity makes me happy
-		static constexpr T invalid =
-			std::is_signed_v<T> ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
-
-		[[nodiscard]] constexpr bool has_value() const noexcept
-		{
-			return m_value != invalid;
-		}
-		constexpr void reset() noexcept
-		{
-			m_value = invalid;
-		}
-
-		[[nodiscard]] constexpr T get() const noexcept
-		{
-			return m_value;
-		}
-		constexpr void set( const T value ) noexcept
-		{
-			MCLO_DEBUG_ASSERT( value != invalid, "Value is invalid sentinel" );
-			m_value = value;
-		}
-
-		T m_value = invalid;
 	};
 
+	/// @brief Reserves a specific NaN bit pattern for an empty @c float optional.
 	template <>
-	struct small_optional_storage<bool> : small_optional_storage<std::uint8_t>
+	struct default_small_optional_traits<float> : float_small_optional_traits<float, std::uint32_t{ 0x7fedcba9u }>
 	{
-		using base = small_optional_storage<std::uint8_t>;
-		using base::natvis_type;
-
-		[[nodiscard]] constexpr bool get() const noexcept
-		{
-			return m_value;
-		}
-		constexpr void set( const bool value ) noexcept
-		{
-			base::set( value );
-		}
 	};
 
-	template <std::floating_point Float, std::integral IntRep, IntRep QuietNaN>
-	struct small_optional_float_storage
-	{
-		static_assert( sizeof( Float ) == sizeof( IntRep ) );
-		static_assert( std::numeric_limits<Float>::is_iec559 );
-
-		static constexpr auto natvis_type = detail::small_optional_natvis_type::floating_point;
-		static constexpr IntRep invalid = QuietNaN;
-
-		[[nodiscard]] constexpr bool has_value() const noexcept
-		{
-			return m_value != invalid;
-		}
-		constexpr void reset() noexcept
-		{
-			m_value = invalid;
-		}
-
-		[[nodiscard]] constexpr Float get() const noexcept
-		{
-			return std::bit_cast<Float>( m_value );
-		}
-		constexpr void set( const Float value ) noexcept
-		{
-			m_value = std::bit_cast<IntRep>( value );
-			MCLO_DEBUG_ASSERT( m_value != invalid, "Value is invalid sentinel" );
-		}
-
-		// We store as an integer so that we can compare against invalid without the NaNs are never equal kicking in
-		union
-		{
-			IntRep m_value = invalid;
-			Float m_debugger_value; // Debugger cannot bit_cast so we store but never use this member for it to read
-		};
-	};
-
-	// These are unused NaN bit patterns
+	/// @brief Reserves a specific NaN bit pattern for an empty @c double optional.
 	template <>
-	struct small_optional_storage<float> : small_optional_float_storage<float, std::int32_t, 0x7fedcba9>
+	struct default_small_optional_traits<double>
+		: float_small_optional_traits<double, std::uint64_t{ 0x7ff8fedcba987654ull }>
 	{
 	};
 
+	/// @brief Reserves @c enum_size<T> for the empty state of an enum with a recognized size.
+	/// @tparam T The enum type stored by @c small_optional.
+	template <typename T>
+		requires( std::is_enum_v<T> && has_enum_size<T> )
+	struct default_small_optional_traits<T> : sentinel_small_optional_traits<T, enum_size<T>>
+	{
+	};
+
+	/// @brief Stores @c bool as byte values 0 and 1, reserving 2 for the empty state.
 	template <>
-	struct small_optional_storage<double> : small_optional_float_storage<double, std::int64_t, 0x7ff8fedcba987654>
+	struct default_small_optional_traits<bool> : sentinel_small_optional_traits<bool, std::uint8_t{ 2 }>
 	{
 	};
 
-	template <>
-	struct small_optional_storage<long double>
-		: small_optional_float_storage<long double, std::int64_t, 0x7ff8fedcba987654>
-	{
-	};
-
+	/// @brief Reserves the maximum @c uintptr_t value, leaving @c nullptr available as a value.
+	/// @tparam T The pointer type stored by @c small_optional.
 	template <typename T>
 		requires( std::is_pointer_v<T> )
-	struct small_optional_storage<T> : small_optional_storage<std::uintptr_t>
+	struct default_small_optional_traits<T> : default_small_optional_traits<std::uintptr_t>
 	{
-		// std::uintptr_t max is not a valid pointer value on any meaningful platform
-		using base = small_optional_storage<std::uintptr_t>;
+		/// @brief The traits providing the integer storage and sentinel.
+		using base = default_small_optional_traits<std::uintptr_t>;
 
-		[[nodiscard]] T get() const noexcept
+		/// @brief The integer representation used to store pointers.
+		using storage_type = typename base::storage_type;
+
+		/// @brief Converts a pointer to its integer representation.
+		/// @param value The pointer to convert.
+		/// @return The integer representation of @p value.
+		[[nodiscard]] static storage_type to_storage( const T value ) noexcept
 		{
-			return reinterpret_cast<T>( base::get() );
+			return base::to_storage( reinterpret_cast<storage_type>( value ) );
 		}
-		void set( const T value ) noexcept
+
+		/// @brief Converts an integer representation to its pointer value.
+		/// @param value The integer representation to convert.
+		/// @return The pointer represented by @p value.
+		[[nodiscard]] static T from_storage( const storage_type value ) noexcept
 		{
-			base::set( reinterpret_cast<std::uintptr_t>( value ) );
+			return reinterpret_cast<T>( base::from_storage( value ) );
 		}
 	};
 
-	template <typename CharT, typename Traits>
-	struct small_optional_storage<std::basic_string_view<CharT, Traits>> : small_optional_storage<const CharT*>
+	/// @brief A compact optional that reserves one storage representation for the empty state.
+	/// @details Stores @c Traits::storage_type and converts through @c Traits::to_storage and
+	/// @c Traits::from_storage. Values converting to the sentinel cannot be stored; value access returns @p T
+	/// by value. Specialize @c default_small_optional_traits for type-wide defaults, or pass @p Traits to
+	/// customize a specific use.
+	/// @tparam T The stored value type.
+	/// @tparam Traits The traits type satisfying @c small_optional_trait<Traits,T>.
+	template <typename T, small_optional_trait<T> Traits = default_small_optional_traits<T>>
+	class small_optional
 	{
-		using base = small_optional_storage<const CharT*>;
-		using view = std::basic_string_view<CharT, Traits>;
-
-		[[nodiscard]] view get() const noexcept
-		{
-			return { base::get(), m_size };
-		}
-		void set( const view value ) noexcept
-		{
-			base::set( value.data() );
-			m_size = value.size();
-		}
-
-		typename view::size_type m_size = 0;
-	};
-
-	template <typename T>
-		requires( std::is_enum_v<T> )
-	struct small_optional_storage<T> : small_optional_storage<std::underlying_type_t<T>>
-	{
-		using underlying = std::underlying_type_t<T>;
-		using base = small_optional_storage<underlying>;
-
-		[[nodiscard]] constexpr T get() const noexcept
-		{
-			return static_cast<T>( base::get() );
-		}
-		constexpr void set( const T value ) noexcept
-		{
-			base::set( static_cast<underlying>( value ) );
-		}
-	};
-
-	/// @brief A space efficient optional that encodes its empty state inside the value using a sentinel.
-	/// @details Unlike @c std::optional, this stores no separate boolean flag. Instead it reserves an otherwise
-	/// unused bit pattern of the value type as the empty sentinel, so @c sizeof(small_optional<T>) equals
-	/// @c sizeof(T). How the sentinel is chosen is controlled by @ref small_optional_storage, which can be
-	/// specialised for custom types. The interface mirrors @c std::optional but the value is held by value and
-	/// returned by value rather than by reference.
-	/// @tparam T The value type held by the optional.
-	template <typename T>
-	class small_optional : private small_optional_storage<T>
-	{
-		using base = small_optional_storage<T>;
-		static_assert(
-			detail::small_optional_storage_type<base, T>,
-			"The specialization of small_optional_storage for T should model the requirements of "
-			"small_optional_storage_type"
-		);
-
-		static constexpr auto natvis_type = detail::natvis_type_for<base>;
-
-		base& as_base() noexcept
-		{
-			return *this;
-		}
-
 	public:
+		/// @brief The value type held by the optional.
+		using value_type = T;
+
+		/// @brief The traits type controlling storage and sentinel representation.
+		using traits_type = Traits;
+
+		/// @brief The representation used to store the value or empty sentinel.
+		using storage_type = typename Traits::storage_type;
+
 		/// @brief Constructs an empty optional.
 		constexpr small_optional() noexcept = default;
-
-		constexpr small_optional( const small_optional& other ) noexcept = default;
-		constexpr small_optional& operator=( const small_optional& other ) noexcept = default;
-
-		/// @brief Move constructs from another optional, leaving the source empty.
-		/// @param other The optional to move from.
-		constexpr small_optional( small_optional&& other ) noexcept
-			: base{ other.as_base() }
-		{
-			other.reset();
-		}
-
-		/// @brief Move assigns from another optional, leaving the source empty.
-		/// @param other The optional to move from.
-		/// @return A reference to this optional.
-		constexpr small_optional& operator=( small_optional&& other ) noexcept
-		{
-			as_base() = std::move( other.as_base() );
-			other.reset();
-			return *this;
-		}
-
-		/// @brief Constructs an optional holding a value.
-		/// @param value The value to store. Must not equal the sentinel bit pattern.
-		constexpr small_optional( const T value ) noexcept
-		{
-			set( value );
-		}
-
-		/// @brief Assigns a value to the optional.
-		/// @param value The value to store. Must not equal the sentinel bit pattern.
-		/// @return A reference to this optional.
-		constexpr small_optional& operator=( const T value ) noexcept
-		{
-			set( value );
-			return *this;
-		}
 
 		/// @brief Constructs an empty optional from @c std::nullopt.
 		constexpr small_optional( const std::nullopt_t ) noexcept
 		{
 		}
 
-		/// @brief Resets the optional to empty.
+		/// @brief Constructs an optional holding a value.
+		/// @param value The value to store.
+		/// @pre The value must not convert to the sentinel.
+		constexpr small_optional( const value_type value ) noexcept
+			: m_value{ Traits::to_storage( value ) }
+		{
+			MCLO_DEBUG_ASSERT( has_value(), "Constructed small_optional with its sentinel value" );
+		}
+
+		/// @brief Copies the value or empty state of another optional.
+		/// @param other The optional to copy.
+		constexpr small_optional( const small_optional& other ) noexcept = default;
+
+		/// @brief Copies the value or empty state of another optional.
+		/// @param other The optional to copy.
+		/// @return A reference to this optional.
+		constexpr small_optional& operator=( const small_optional& other ) noexcept = default;
+
+		/// @brief Moves the value or empty state of another optional.
+		/// @param other The optional to move from.
+		constexpr small_optional( small_optional&& other ) noexcept = default;
+
+		/// @brief Move assigns from another optional.
+		/// @param other The optional to move from.
+		/// @return A reference to this optional.
+		constexpr small_optional& operator=( small_optional&& other ) noexcept = default;
+
+		/// @brief Resets the optional to the empty state from @c std::nullopt.
 		/// @return A reference to this optional.
 		constexpr small_optional& operator=( const std::nullopt_t ) noexcept
 		{
@@ -278,71 +239,118 @@ namespace mclo
 			return *this;
 		}
 
-		using base::has_value;
+		/// @brief Assigns a value to the optional.
+		/// @param value The value to store.
+		/// @return A reference to this optional.
+		/// @pre The value must not convert to the sentinel.
+		constexpr small_optional& operator=( const value_type value ) noexcept
+		{
+			emplace( value );
+			return *this;
+		}
 
 		/// @brief Checks whether the optional holds a value.
 		/// @return @c true if a value is held, otherwise @c false.
-		[[nodiscard]] explicit operator bool() const noexcept
+		[[nodiscard]] constexpr explicit operator bool() const noexcept
 		{
 			return has_value();
 		}
 
-		/// @brief Returns the held value, throwing if empty.
+		/// @brief Returns the stored representation, including the sentinel when empty.
+		/// @return A reference to the underlying storage.
+		[[nodiscard]] constexpr const storage_type& raw_value() const noexcept
+		{
+			return m_value;
+		}
+
+		/// @brief Checks whether the optional holds a value.
+		/// @return @c true if the storage does not equal the sentinel.
+		[[nodiscard]] constexpr bool has_value() const noexcept
+		{
+			return m_value != Traits::sentinel_value;
+		}
+
+		/// @brief Returns the held value by value, throwing if empty.
 		/// @return The held value.
-		/// @throws std::bad_optional_access If the optional is empty.
-		[[nodiscard]] constexpr T value() const
+		/// @throws std::bad_optional_access if the optional is empty.
+		[[nodiscard]] constexpr value_type value() const
 		{
 			if ( !has_value() )
 			{
 				throw std::bad_optional_access();
 			}
-			return base::get();
-		}
-
-		/// @brief Returns the held value without checking.
-		/// @return The held value.
-		/// @pre The optional must hold a value.
-		[[nodiscard]] T operator*() const noexcept
-		{
-			MCLO_DEBUG_ASSERT( has_value(), "Optional has no value" );
-			return base::get();
+			return Traits::from_storage( m_value );
 		}
 
 		/// @brief Returns the held value, or a default if empty.
 		/// @param default_value The value to return if the optional is empty.
 		/// @return The held value if present, otherwise @p default_value.
-		[[nodiscard]] T value_or( const T default_value ) const noexcept
+		[[nodiscard]] constexpr value_type value_or( const value_type default_value ) const noexcept
 		{
-			return has_value() ? value() : default_value;
+			return has_value() ? Traits::from_storage( m_value ) : default_value;
 		}
 
-		using base::reset;
-		using base::set;
+		/// @brief Returns the held value by value without throwing.
+		/// @return The held value.
+		/// @pre The optional must hold a value.
+		[[nodiscard]] constexpr value_type operator*() const noexcept
+		{
+			MCLO_DEBUG_ASSERT( has_value(), "small_optional should have a value to access" );
+			return Traits::from_storage( m_value );
+		}
+
+		/// @brief Resets the optional to the empty state.
+		constexpr void reset() noexcept
+		{
+			m_value = Traits::sentinel_value;
+		}
+
+		/// @brief Constructs and stores a value from the given arguments.
+		/// @tparam Ts The types of the constructor arguments.
+		/// @param args The arguments forwarded to construct the value.
+		/// @pre The constructed value must not convert to the sentinel.
+		template <typename... Ts>
+			requires std::constructible_from<value_type, Ts...>
+		constexpr void emplace( Ts&&... args ) noexcept( std::is_nothrow_constructible_v<value_type, Ts...> )
+		{
+			m_value = Traits::to_storage( value_type( std::forward<Ts>( args )... ) );
+			MCLO_DEBUG_ASSERT( has_value(), "Assigned small_optional its sentinel value" );
+		}
 
 		/// @brief Swaps the contents of two optionals.
 		/// @param other The optional to swap with.
-		void swap( small_optional& other ) noexcept
+		constexpr void swap( small_optional& other ) noexcept
 		{
-			std::swap( as_base(), other.as_base() );
+			using std::swap;
+			swap( m_value, other.m_value );
 		}
 
 		/// @brief Swaps the contents of two optionals.
 		/// @param lhs The first optional.
 		/// @param rhs The second optional.
-		friend void swap( small_optional& lhs, small_optional& rhs ) noexcept
+		friend constexpr void swap( small_optional& lhs, small_optional& rhs ) noexcept
 		{
 			lhs.swap( rhs );
 		}
+
+	private:
+		storage_type m_value = Traits::sentinel_value;
 	};
 
 	/// @brief Compares two optionals for equality.
 	/// @details Two empty optionals are equal, an empty and a non-empty optional are unequal, and two non-empty
-	/// optionals are equal if their values are equal.
+	/// optionals are equal if their values are equal, regardless of their storage traits.
+	/// @tparam T The first optional's value type.
+	/// @tparam Traits The first optional's storage traits.
+	/// @tparam U The second optional's value type.
+	/// @tparam OtherTraits The second optional's storage traits.
+	/// @param lhs The first optional.
+	/// @param rhs The second optional.
 	/// @return @c true if the optionals are equal.
-	template <typename T, std::equality_comparable_with<T> U>
+	template <typename T, typename Traits, std::equality_comparable_with<T> U, typename OtherTraits>
 	[[nodiscard]] constexpr bool operator==(
-		const mclo::small_optional<T> lhs, const mclo::small_optional<U> rhs
-	) noexcept
+		const small_optional<T, Traits>& lhs, const small_optional<U, OtherTraits>& rhs
+	) noexcept( noexcept( *lhs == *rhs ) )
 	{
 		const bool lhs_has_value = lhs.has_value();
 		const bool rhs_has_value = rhs.has_value();
@@ -356,11 +364,17 @@ namespace mclo
 
 	/// @brief Three way compares two optionals.
 	/// @details An empty optional orders before any non-empty optional; two non-empty optionals compare by value.
+	/// @tparam T The first optional's value type.
+	/// @tparam Traits The first optional's storage traits.
+	/// @tparam U The second optional's value type.
+	/// @tparam OtherTraits The second optional's storage traits.
+	/// @param lhs The first optional.
+	/// @param rhs The second optional.
 	/// @return The ordering of @p lhs relative to @p rhs.
-	template <typename T, std::three_way_comparable_with<T> U>
+	template <typename T, typename Traits, std::three_way_comparable_with<T> U, typename OtherTraits>
 	[[nodiscard]] constexpr std::compare_three_way_result_t<T, U> operator<=>(
-		const mclo::small_optional<T> lhs, const mclo::small_optional<U> rhs
-	) noexcept
+		const small_optional<T, Traits>& lhs, const small_optional<U, OtherTraits>& rhs
+	) noexcept( noexcept( *lhs <=> *rhs ) )
 	{
 		const bool lhs_has_value = lhs.has_value();
 		const bool rhs_has_value = rhs.has_value();
@@ -373,19 +387,29 @@ namespace mclo
 	}
 
 	/// @brief Checks whether an optional is empty by comparing against @c std::nullopt.
+	/// @tparam T The optional's value type.
+	/// @tparam Traits The optional's storage traits.
+	/// @param lhs The optional to check.
+	/// @param rhs The empty-state tag.
 	/// @return @c true if the optional is empty.
-	template <typename T>
-	[[nodiscard]] constexpr bool operator==( const mclo::small_optional<T> lhs, const std::nullopt_t ) noexcept
+	template <typename T, typename Traits>
+	[[nodiscard]] constexpr bool operator==(
+		const small_optional<T, Traits>& lhs, [[maybe_unused]] const std::nullopt_t rhs
+	) noexcept
 	{
 		return !lhs.has_value();
 	}
 
 	/// @brief Three way compares an optional against @c std::nullopt.
 	/// @details An empty optional is equivalent to @c std::nullopt; a non-empty optional orders after it.
+	/// @tparam T The optional's value type.
+	/// @tparam Traits The optional's storage traits.
+	/// @param lhs The optional to compare.
+	/// @param rhs The empty-state tag.
 	/// @return The ordering of @p lhs relative to @c std::nullopt.
-	template <typename T>
+	template <typename T, typename Traits>
 	[[nodiscard]] constexpr std::strong_ordering operator<=>(
-		const mclo::small_optional<T> lhs, const std::nullopt_t rhs
+		const small_optional<T, Traits>& lhs, [[maybe_unused]] const std::nullopt_t rhs
 	) noexcept
 	{
 		return lhs.has_value() <=> false;
@@ -394,10 +418,20 @@ namespace mclo
 	/// @brief Compares an optional against a bare value for equality.
 	/// @details An empty optional is never equal to a value; a non-empty optional is equal if its value compares
 	/// equal to @p rhs.
+	/// @tparam T The optional's value type.
+	/// @tparam Traits The optional's storage traits.
+	/// @tparam U The type of the bare value.
+	/// @param lhs The optional to compare.
+	/// @param rhs The bare value to compare.
 	/// @return @c true if the optional holds a value equal to @p rhs.
-	template <typename T, typename U>
-		requires( !mclo::derived_from_specialization<U, mclo::small_optional> && std::equality_comparable_with<T, U> )
-	[[nodiscard]] constexpr bool operator==( const mclo::small_optional<T> lhs, const U& rhs ) noexcept
+	template <typename T, typename Traits, typename U>
+		requires(
+			!mclo::derived_from_specialization<U, mclo::small_optional>
+			&& !std::same_as<std::remove_cvref_t<U>, std::nullopt_t> && std::equality_comparable_with<T, U>
+		)
+	[[nodiscard]] constexpr bool operator==( const small_optional<T, Traits>& lhs, const U& rhs ) noexcept(
+		noexcept( *lhs == rhs )
+	)
 	{
 		if ( lhs )
 		{
@@ -408,25 +442,44 @@ namespace mclo
 
 	/// @brief Three way compares an optional against a bare value.
 	/// @details An empty optional orders before any value; a non-empty optional compares its value against @p rhs.
+	/// @tparam T The optional's value type.
+	/// @tparam Traits The optional's storage traits.
+	/// @tparam U The type of the bare value.
+	/// @param lhs The optional to compare.
+	/// @param rhs The bare value to compare.
 	/// @return The ordering of @p lhs relative to @p rhs.
-	template <typename T, typename U>
-		requires( !mclo::derived_from_specialization<U, mclo::small_optional> && std::three_way_comparable_with<T, U> )
+	template <typename T, typename Traits, typename U>
+		requires(
+			!mclo::derived_from_specialization<U, mclo::small_optional>
+			&& !std::same_as<std::remove_cvref_t<U>, std::nullopt_t> && std::three_way_comparable_with<T, U>
+		)
 	[[nodiscard]] constexpr std::compare_three_way_result_t<T, U> operator<=>(
-		const mclo::small_optional<T> lhs, const U& rhs
-	) noexcept
+		const small_optional<T, Traits>& lhs, const U& rhs
+	) noexcept( noexcept( *lhs <=> rhs ) )
 	{
 		if ( lhs )
 		{
-			return *lhs == rhs;
+			return *lhs <=> rhs;
 		}
 		return std::strong_ordering::less;
 	}
 }
 
-template <typename T>
-struct std::hash<mclo::small_optional<T>>
+/// @brief Hashes a compact optional using its value, or zero when empty.
+/// @tparam T The optional's value type.
+/// @tparam Traits The optional's storage traits.
+template <typename T, typename Traits>
+	requires requires( const T& v ) {
+		{ std::hash<T>{}( v ) } -> std::convertible_to<std::size_t>;
+	}
+struct std::hash<mclo::small_optional<T, Traits>>
 {
-	[[nodiscard]] std::size_t operator()( const mclo::small_optional<T>& value ) const noexcept
+	/// @brief Computes the hash of an optional.
+	/// @param value The optional to hash.
+	/// @return The hash of the held value, or zero if empty.
+	[[nodiscard]] std::size_t operator()( const mclo::small_optional<T, Traits>& value ) const noexcept(
+		noexcept( std::hash<T>{}( *value ) )
+	)
 	{
 		return value ? std::hash<T>{}( *value ) : std::size_t{ 0 };
 	}

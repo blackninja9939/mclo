@@ -62,15 +62,44 @@
 		</Expand>
 	</Type>
 
-	<Type Name="mclo::small_optional&lt;*&gt;">
-		<DisplayString Optional="true" Condition="m_value == invalid">nullopt</DisplayString>
-		<DisplayString Optional="true" Condition="natvis_type == mclo::detail::small_optional_natvis_type::integer">{($T1)m_value}</DisplayString>
-		<DisplayString Optional="true" Condition="natvis_type == mclo::detail::small_optional_natvis_type::floating_point">{m_debugger_value}</DisplayString>
+	<Type Name="mclo::small_optional&lt;float,mclo::default_small_optional_traits&lt;float&gt;&gt;" Priority="High">
+		<DisplayString Condition="m_value == 0x7fedcba9u">nullopt</DisplayString>
+		<DisplayString>{*(float*)&amp;m_value}</DisplayString>
+		<Expand>
+			<Item Name="[value]" Condition="m_value != 0x7fedcba9u">*(float*)&amp;m_value</Item>
+		</Expand>
 	</Type>
 
-	<Type Priority="MediumHigh" Name="mclo::small_optional&lt;std::basic_string_view&lt;*,*&gt;&gt;">
-		<DisplayString Condition="m_value == invalid">nullopt</DisplayString>
-		<DisplayString>{(const $T1*)m_value,[m_size]}</DisplayString>
+	<Type Name="mclo::small_optional&lt;double,mclo::default_small_optional_traits&lt;double&gt;&gt;" Priority="High">
+		<DisplayString Condition="m_value == 0x7ff8fedcba987654ull">nullopt</DisplayString>
+		<DisplayString>{*(double*)&amp;m_value}</DisplayString>
+		<Expand>
+			<Item Name="[value]" Condition="m_value != 0x7ff8fedcba987654ull">*(double*)&amp;m_value</Item>
+		</Expand>
+	</Type>
+
+	<Type Name="mclo::small_optional&lt;bool,mclo::default_small_optional_traits&lt;bool&gt;&gt;" Priority="High">
+		<DisplayString Condition="m_value == 2">nullopt</DisplayString>
+		<DisplayString>{(bool)m_value}</DisplayString>
+		<Expand>
+			<Item Name="[value]" Condition="m_value != 2">(bool)m_value</Item>
+		</Expand>
+	</Type>
+
+	<Type Name="mclo::small_optional&lt;*,mclo::default_small_optional_traits&lt;*&gt;&gt;" Priority="Medium">
+		<DisplayString Condition="m_value == mclo::default_small_optional_traits&lt;$T1&gt;::sentinel_value">nullopt</DisplayString>
+		<DisplayString>{($T1)m_value}</DisplayString>
+		<Expand>
+			<Item Name="[value]" Condition="m_value != mclo::default_small_optional_traits&lt;$T1&gt;::sentinel_value">($T1)m_value</Item>
+		</Expand>
+	</Type>
+
+	<Type Name="mclo::small_optional&lt;*,*&gt;" Priority="Low">
+		<DisplayString Condition="m_value == $T2::sentinel_value">nullopt</DisplayString>
+		<DisplayString>storage={m_value}</DisplayString>
+		<Expand>
+			<Item Name="[storage]" Condition="m_value != $T2::sentinel_value">m_value</Item>
+		</Expand>
 	</Type>
 
 	<Type Name="mclo::bitset&lt;*,*&gt;">
