@@ -1,6 +1,8 @@
 #pragma once
 
-#include <cinttypes>
+#include "mclo/random/seed_mixing.hpp"
+
+#include <cstdint>
 #include <limits>
 
 namespace mclo
@@ -14,6 +16,7 @@ namespace mclo
 	class splitmix64
 	{
 		static constexpr std::uint64_t default_seed = 1;
+		static constexpr std::uint64_t increment = UINT64_C( 0x9e3779b97f4a7c15 );
 
 	public:
 		/// @brief The unsigned integer type produced by the generator.
@@ -21,40 +24,53 @@ namespace mclo
 
 		/// @brief The smallest value the generator can produce.
 		/// @return The minimum value of @c result_type.
-		static constexpr result_type min() noexcept
+		[[nodiscard]] static constexpr result_type min() noexcept
 		{
 			return std::numeric_limits<result_type>::min();
 		}
 
 		/// @brief The largest value the generator can produce.
 		/// @return The maximum value of @c result_type.
-		static constexpr result_type max() noexcept
+		[[nodiscard]] static constexpr result_type max() noexcept
 		{
 			return std::numeric_limits<result_type>::max();
 		}
 
 		/// @brief Constructs the generator with the given seed.
 		/// @param seed The initial state of the generator.
-		splitmix64( const std::uint64_t seed = default_seed ) noexcept;
+		constexpr splitmix64( const std::uint64_t seed = default_seed ) noexcept
+			: m_state( seed )
+		{
+		}
 
 		/// @brief Reseeds the generator, resetting its state.
 		/// @param seed The new state of the generator.
-		void seed( const std::uint64_t seed = default_seed ) noexcept;
+		constexpr void seed( const std::uint64_t seed = default_seed ) noexcept
+		{
+			m_state = seed;
+		}
 
 		/// @brief Advances the state and returns the next pseudo-random value.
 		/// @return The next 64-bit pseudo-random value in the sequence.
-		result_type operator()() noexcept;
+		constexpr result_type operator()() noexcept
+		{
+			m_state += increment;
+			return mclo::avalanche_bits( m_state );
+		}
 
 		/// @brief Advances the generator past the next @p count values.
 		/// @param count The number of values to skip.
-		void discard( unsigned long long count ) noexcept;
+		constexpr void discard( const unsigned long long count ) noexcept
+		{
+			m_state += static_cast<std::uint64_t>( count ) * increment;
+		}
 
 		/// @brief Compares two generators for equality.
 		/// @param other The generator to compare against.
 		/// @return @c true if both generators have identical state and will produce the same sequence.
-		bool operator==( const splitmix64& other ) const noexcept = default;
+		[[nodiscard]] constexpr bool operator==( const splitmix64& other ) const noexcept = default;
 
 	private:
-		std::uint64_t state = default_seed;
+		std::uint64_t m_state = default_seed;
 	};
 }

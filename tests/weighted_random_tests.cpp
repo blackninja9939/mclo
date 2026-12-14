@@ -98,3 +98,14 @@ TEST_CASE( "weighted_index distribution bias", "[random][weighted_random]" )
 	}
 	CHECK( counts[ 1 ] > counts[ 0 ] );
 }
+
+TEST_CASE( "weighted_index with uint8_t weights, selects weighted index", "[random][weighted_random]" )
+{
+	mclo::xoshiro256plusplus engine( test_seed );
+	const std::array<std::uint8_t, 4> weights{ 0, 0, 12, 0 };
+
+	for ( int i = 0; i < 20; ++i )
+	{
+		CHECK( mclo::weighted_index( engine, weights ) == 2 );
+	}
+}

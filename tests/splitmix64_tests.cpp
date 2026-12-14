@@ -88,3 +88,14 @@ TEST_CASE( "splitmix64 with distribution", "[random]" )
 		CHECK( value <= 100 );
 	}
 }
+
+TEST_CASE( "splitmix64, constexpr evaluation, produces exact sequence at compile time", "[random]" )
+{
+	static constexpr auto first_value = [] {
+		mclo::splitmix64 engine( test_seed );
+		engine.discard( 3 );
+		return engine();
+	}();
+
+	STATIC_CHECK( first_value == 4593380528125082431ull );
+}

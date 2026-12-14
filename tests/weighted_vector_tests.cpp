@@ -95,3 +95,44 @@ TEST_CASE( "weighted_vector pop_sample", "[random][weighted_random]" )
 	REQUIRE( vec.size() == 2 );
 	CHECK( vec.total_weight() == 0 );
 }
+
+TEST_CASE(
+	"weighted_vector with throwing element constructor, emplace_back, preserves parallel invariant",
+	"[random][weighted_random]"
+)
+{
+	struct throwing_type
+	{
+		explicit throwing_type( bool should_throw )
+		{
+			if ( should_throw )
+			{
+				throw std::runtime_error( "construct failed" );
+			}
+		}
+	};
+
+	mclo::weighted_vector<throwing_type> vec;
+	vec.emplace_back( 5, false );
+
+	CHECK_THROWS_AS( vec.emplace_back( 10, true ), std::runtime_error );
+	CHECK( vec.size() == 1 );
+	CHECK( vec.weights().size() == 1 );
+	CHECK( vec.total_weight() == 5 );
+}
+
+TEST_CASE(
+	"weighted_vector with uint8_t weights, set_weight decreasing and sample, updates total cleanly",
+	"[random][weighted_random]"
+)
+{
+	mclo::xoshiro256plusplus engine( test_seed );
+	mclo::weighted_vector<char, std::uint8_t> vec;
+	vec.emplace_back( std::uint8_t( 10 ), 'a' );
+	vec.emplace_back( std::uint8_t( 5 ), 'b' );
+
+	vec.set_weight( 0, std::uint8_t( 0 ) );
+
+	CHECK( vec.total_weight() == 5 );
+	CHECK( vec.sample( engine ) == 1 );
+}

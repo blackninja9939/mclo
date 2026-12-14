@@ -17,8 +17,17 @@ namespace
 
 	constexpr std::uint64_t test_seed = 1234567;
 
-	using test_types = mclo::meta::
-		type_list<std::int16_t, std::int32_t, std::int64_t, std::uint16_t, std::uint32_t, std::uint64_t, float, double>;
+	using test_types = mclo::meta::type_list<
+		std::int8_t,
+		std::int16_t,
+		std::int32_t,
+		std::int64_t,
+		std::uint8_t,
+		std::uint16_t,
+		std::uint32_t,
+		std::uint64_t,
+		float,
+		double>;
 
 	template <auto min, auto max>
 	auto in_range()
@@ -131,4 +140,34 @@ TEST_CASE( "random_generator percent_chance", "[random]" )
 	CHECK( rng.percent_chance( 1.0f ) );
 	CHECK_FALSE( rng.percent_chance( 0.0f ) );
 	CHECK_FALSE( rng.percent_chance( 0.5f ) );
+}
+
+TEST_CASE( "random_generator, chance and chance_one_in with non-int integer types, compile and evaluate", "[random]" )
+{
+	test_random_generator rng( test_seed );
+
+	CHECK( rng.chance_one_in( std::size_t( 1 ) ) );
+	CHECK_FALSE( rng.chance_one_in( std::size_t( 0 ) ) );
+	CHECK( rng.chance( std::uint16_t( 3 ), std::uint16_t( 3 ) ) );
+	CHECK_FALSE( rng.chance( std::uint16_t( 0 ), std::uint16_t( 5 ) ) );
+	CHECK( rng.chance( std::uint8_t( 2 ), std::uint8_t( 2 ) ) );
+}
+
+TEST_CASE( "random_generator, generate default with uint8_t range, fills valid byte range", "[random]" )
+{
+	test_random_generator rng( test_seed );
+	std::array<std::uint8_t, 16> bytes{};
+
+	rng.generate( bytes );
+
+	CHECK_THAT( bytes, AnyMatch( Predicate<std::uint8_t>( []( std::uint8_t v ) { return v != 0; } ) ) );
+}
+
+TEST_CASE( "random_generator, pick_it on non-borrowed rvalue range, returns dangling", "[random]" )
+{
+	test_random_generator rng( test_seed );
+
+	const auto it = rng.pick_it( std::vector<int>{ 1, 2, 3 } );
+
+	static_assert( std::same_as<decltype( it ), const std::ranges::dangling> );
 }

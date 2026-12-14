@@ -88,3 +88,29 @@ TEST_CASE( "xoshiro256plusplus with distribution", "[random]" )
 		CHECK( value <= 100 );
 	}
 }
+
+TEST_CASE( "xoshiro256plusplus, seed with no arguments, resets to default seed state", "[random]" )
+{
+	mclo::xoshiro256plusplus engine( test_seed );
+	const mclo::xoshiro256plusplus default_engine;
+
+	engine.seed();
+
+	CHECK( engine == default_engine );
+}
+
+TEST_CASE(
+	"xoshiro256plusplus, jump and long_jump, advance to distinct deterministic states at compile time", "[random]"
+)
+{
+	static constexpr auto check_jumps = [] {
+		mclo::xoshiro256plusplus a( test_seed );
+		mclo::xoshiro256plusplus b( test_seed );
+		mclo::xoshiro256plusplus c( test_seed );
+		b.jump();
+		c.long_jump();
+		return ( a != b ) && ( b != c ) && ( a != c );
+	}();
+
+	STATIC_CHECK( check_jumps );
+}
