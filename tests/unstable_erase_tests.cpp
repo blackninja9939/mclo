@@ -4,6 +4,7 @@
 
 #include <array>
 #include <forward_list>
+#include <list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -51,6 +52,14 @@ namespace
 
 	template <typename Container>
 	concept can_unstable_erase_at = requires( Container& c ) { mclo::unstable_erase_at( c, c.begin() ); };
+
+	template <typename Predicate>
+	concept can_unstable_erase_if =
+		requires( std::vector<int>& c, Predicate pred ) { mclo::unstable_erase_if( c, std::move( pred ) ); };
+
+	static_assert(
+		!can_unstable_erase_if<decltype( [ p = std::make_unique<int>( 1 ) ]( int n ) { return n == *p; } )>
+	);
 
 	static_assert( can_unstable_erase_at<std::vector<int>> );
 	static_assert( can_unstable_erase_at<std::string> );
@@ -148,6 +157,47 @@ TEST_CASE( "erasing last or sole element, unstable_erase_at, does not self-move-
 
 	CHECK( values.empty() );
 	CHECK_FALSE( self_moved );
+}
+
+TEST_CASE( "pop_back relocates elements, unstable_erase_at, returns the new position", "[algorithm][unstable_erase]" )
+{
+	struct relocating_container
+	{
+		std::array<int, 3> original{ 1, 2, 3 };
+		std::array<int, 2> relocated{};
+		int* first = original.data();
+		int* last = first + original.size();
+
+		int* begin()
+		{
+			return first;
+		}
+		int* end()
+		{
+			return last;
+		}
+		void pop_back()
+		{
+			std::ranges::copy_n( first, relocated.size(), relocated.begin() );
+			first = relocated.data();
+			last = first + relocated.size();
+		}
+	} values;
+
+	const auto next = mclo::unstable_erase_at( values, values.begin() + 1 );
+
+	CHECK( next == values.begin() + 1 );
+	CHECK( values.relocated == std::array{ 1, 3 } );
+}
+
+TEST_CASE( "bidirectional list, unstable_erase_at, returns the moved element", "[algorithm][unstable_erase]" )
+{
+	std::list<int> values{ 1, 2, 3 };
+
+	const auto next = mclo::unstable_erase_at( values, std::ranges::next( values.begin() ) );
+
+	CHECK( next == std::ranges::prev( values.end() ) );
+	CHECK( values == std::list<int>{ 1, 3 } );
 }
 
 TEST_CASE( "empty vector, unstable_erase, returns false", "[algorithm][unstable_erase]" )

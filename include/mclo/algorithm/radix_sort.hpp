@@ -91,7 +91,7 @@ namespace mclo
 		constexpr std::size_t radix_key_bytes_v<T> = 1;
 
 		template <typename KeyExtractor, typename It>
-		using extracted_key_t = std::decay_t<std::indirect_result_t<KeyExtractor, It>>;
+		using extracted_key_t = std::decay_t<std::indirect_result_t<KeyExtractor&, It>>;
 
 		template <typename It, typename OutIt, typename KeyExtractor>
 		concept radix_sortable_buffers = std::random_access_iterator<It> && std::random_access_iterator<OutIt>
@@ -108,14 +108,16 @@ namespace mclo
 		concept radix_sortable =
 			radix_sortable_buffers<It, OutIt, KeyExtractor> && radix_sortable_buffers<OutIt, It, KeyExtractor>
 			&& std::same_as<std::iter_value_t<It>, std::iter_value_t<OutIt>>
+			&& std::same_as<extracted_key_t<KeyExtractor, It>, extracted_key_t<KeyExtractor, OutIt>>
 			&& ( bool_like_key<extracted_key_t<KeyExtractor, It>> || radix_key<extracted_key_t<KeyExtractor, It>> );
 
 		template <typename It, typename Sentinel, typename OutIt, typename KeyExtractor>
-		constexpr bool is_nothrow_counting_sortable_v = std::is_nothrow_copy_constructible_v<It>
+		constexpr bool is_nothrow_counting_sortable_v =
+			std::is_nothrow_copy_constructible_v<It> && std::is_nothrow_copy_constructible_v<Sentinel>
 			&& std::is_nothrow_copy_constructible_v<OutIt> && std::is_nothrow_move_constructible_v<KeyExtractor>
 			&& noexcept( std::declval<Sentinel&>() - std::declval<It&>() )
-			&& noexcept( std::declval<It&>() != std::declval<Sentinel&>() ) && noexcept( ++std::declval<It&>() )
-			&& noexcept( std::declval<OutIt&>() + std::iter_difference_t<OutIt>{} )
+			&& noexcept( static_cast<bool>( std::declval<It&>() != std::declval<Sentinel&>() ) )
+			&& noexcept( ++std::declval<It&>() ) && noexcept( std::declval<OutIt&>() + std::iter_difference_t<OutIt>{} )
 			&& noexcept( std::declval<OutIt&>()[ std::iter_difference_t<OutIt>{} ] = std::move( *std::declval<It&>() ) )
 			&& noexcept( *std::declval<OutIt&>()++ = std::move( *std::declval<It&>() ) )
 			&& std::is_nothrow_invocable_v<KeyExtractor&, std::iter_reference_t<It>>;
@@ -123,6 +125,16 @@ namespace mclo
 		template <typename It, typename Sentinel, typename OutIt, typename KeyExtractor>
 		constexpr bool is_nothrow_radix_sortable_v = is_nothrow_counting_sortable_v<It, Sentinel, OutIt, KeyExtractor>
 			&& is_nothrow_counting_sortable_v<OutIt, OutIt, It, KeyExtractor>;
+
+		template <typename Range>
+		constexpr auto radix_sort_end( Range& source ) noexcept( noexcept(
+			std::ranges::begin( source )
+			+ static_cast<std::ranges::range_difference_t<Range>>( std::ranges::size( source ) )
+		) )
+		{
+			return std::ranges::begin( source )
+				+ static_cast<std::ranges::range_difference_t<Range>>( std::ranges::size( source ) );
+		}
 
 		template <
 			typename It,
@@ -363,7 +375,7 @@ namespace mclo
 		noexcept( std::ranges::size( source ) ) && noexcept( std::ranges::size( out ) )
 		&& noexcept( mclo::counting_sort(
 			std::ranges::begin( source ),
-			std::ranges::end( source ),
+			detail::radix_sort_end( source ),
 			std::ranges::begin( out ),
 			std::move( key_extractor )
 		) )
@@ -375,7 +387,7 @@ namespace mclo
 		);
 		mclo::counting_sort(
 			std::ranges::begin( source ),
-			std::ranges::end( source ),
+			detail::radix_sort_end( source ),
 			std::ranges::begin( out ),
 			std::move( key_extractor )
 		);
@@ -401,6 +413,7 @@ namespace mclo
 	/// @ref radix_sort_result::in_source if it remains in the source range.
 	/// @pre The destination range must be at least as large as the source range.
 	/// @pre The source and destination ranges must not overlap.
+	/// @pre Moving an element between buffers must preserve its extracted key.
 	/// @note @p key_extractor is invoked multiple times per element and should be cheap and deterministic.
 	/// @note Profile before committing to this over a comparison sort. Performance relative
 	/// to @c std::sort improves with smaller element types, smaller key types, and larger ranges.
@@ -465,6 +478,7 @@ namespace mclo
 	/// @ref radix_sort_result::in_source if it remains in @p source.
 	/// @pre @p out must be at least as large as @p source.
 	/// @pre @p source and @p out must not overlap.
+	/// @pre Moving an element between buffers must preserve its extracted key.
 	/// @warning @p source may be modified regardless of the returned result.
 	template <
 		std::ranges::random_access_range SourceRange,
@@ -477,7 +491,7 @@ namespace mclo
 		noexcept( std::ranges::size( source ) ) && noexcept( std::ranges::size( out ) )
 		&& noexcept( mclo::radix_sort(
 			std::ranges::begin( source ),
-			std::ranges::end( source ),
+			detail::radix_sort_end( source ),
 			std::ranges::begin( out ),
 			std::move( key_extractor )
 		) )
@@ -489,7 +503,7 @@ namespace mclo
 		);
 		return mclo::radix_sort(
 			std::ranges::begin( source ),
-			std::ranges::end( source ),
+			detail::radix_sort_end( source ),
 			std::ranges::begin( out ),
 			std::move( key_extractor )
 		);

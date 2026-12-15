@@ -27,16 +27,21 @@ namespace mclo
 			&& std::strict_weak_order<Compare&, const score_value_t<Scorer, It>&, const score_value_t<Scorer, It>&>;
 
 		template <typename It, typename Sentinel, typename Scorer, typename Compare>
-		constexpr bool is_nothrow_scored_v =
-			std::is_nothrow_copy_constructible_v<It> && std::is_nothrow_copy_assignable_v<It>
-			&& noexcept( std::declval<It&>() == std::declval<Sentinel&>() ) && noexcept( ++std::declval<It&>() )
-			&& noexcept( *std::declval<It&>() ) && std::is_nothrow_invocable_v<Scorer&, std::iter_reference_t<It>>
+		constexpr bool is_nothrow_scored_v = std::is_nothrow_copy_constructible_v<It>
+			&& std::is_nothrow_copy_assignable_v<It> && std::is_nothrow_move_constructible_v<It>
+			&& noexcept( static_cast<bool>( std::declval<It&>() == std::declval<Sentinel&>() ) )
+			&& noexcept( static_cast<bool>( std::declval<It&>() != std::declval<Sentinel&>() ) )
+			&& noexcept( ++std::declval<It&>() ) && noexcept( *std::declval<It&>() )
+			&& noexcept( *std::declval<const It&>() ) && std::is_nothrow_invocable_v<Scorer&, std::iter_reference_t<It>>
 			&& std::is_nothrow_constructible_v<score_value_t<Scorer, It>, score_result_t<Scorer, It>>
 			&& std::is_nothrow_assignable_v<score_value_t<Scorer, It>&, score_result_t<Scorer, It>>
 			&& std::is_nothrow_move_constructible_v<score_value_t<Scorer, It>>
 			&& std::is_nothrow_move_assignable_v<score_value_t<Scorer, It>>
-			&& std::
-				is_nothrow_invocable_v<Compare&, const score_value_t<Scorer, It>&, const score_value_t<Scorer, It>&>;
+			&& noexcept( static_cast<bool>( std::invoke(
+				std::declval<Compare&>(),
+				std::declval<const score_value_t<Scorer, It>&>(),
+				std::declval<const score_value_t<Scorer, It>&>()
+			) ) );
 	}
 
 	/// @brief Finds the element with the smallest score, as produced by a scoring function.
@@ -51,6 +56,8 @@ namespace mclo
 	/// @param compare Comparator returning @c true when the first score orders before the second.
 	/// @return Iterator to the lowest-scored element, or an iterator equal to @p last if the range is empty.
 	/// The first such element is returned on ties.
+	/// @pre Assigning to a cached score must not modify the input. For @c std::vector<bool>, return a
+	/// @c bool by value rather than a writable proxy from @c std::identity.
 	template <std::forward_iterator It, std::sentinel_for<It> Sentinel, typename Scorer, typename Compare = std::less<>>
 		requires detail::scored_comparable<It, Scorer, Compare>
 	[[nodiscard]] constexpr It min_scored(
@@ -64,7 +71,9 @@ namespace mclo
 
 		It min_it = first;
 		decltype( auto ) first_elem = *min_it;
-		auto min_score = std::invoke( score, std::forward<decltype( first_elem )>( first_elem ) );
+		detail::score_value_t<Scorer, It> min_score(
+			std::invoke( score, std::forward<decltype( first_elem )>( first_elem ) )
+		);
 
 		++first;
 
@@ -72,7 +81,7 @@ namespace mclo
 		{
 			decltype( auto ) elem = *first;
 			decltype( auto ) next_score = std::invoke( score, std::forward<decltype( elem )>( elem ) );
-			if ( std::invoke( compare, std::as_const( next_score ), std::as_const( min_score ) ) )
+			if ( static_cast<bool>( std::invoke( compare, std::as_const( next_score ), std::as_const( min_score ) ) ) )
 			{
 				min_it = first;
 				min_score = std::forward<decltype( next_score )>( next_score );
@@ -92,6 +101,8 @@ namespace mclo
 	/// @param compare Comparator returning @c true when the first score orders before the second.
 	/// @return Iterator to the lowest-scored element, or @c std::ranges::end(range) if the range is empty
 	/// (or @c std::ranges::dangling if @p range is a non-borrowed rvalue). The first such element is returned on ties.
+	/// @pre Assigning to a cached score must not modify the input. For @c std::vector<bool>, return a
+	/// @c bool by value rather than a writable proxy from @c std::identity.
 	template <std::ranges::forward_range Range, typename Scorer, typename Compare = std::less<>>
 		requires detail::scored_comparable<std::ranges::iterator_t<Range>, Scorer, Compare>
 	[[nodiscard]] constexpr std::ranges::borrowed_iterator_t<Range>
@@ -126,6 +137,8 @@ namespace mclo
 	/// @param compare Comparator returning @c true when the first score orders before the second.
 	/// @return Iterator to the highest-scored element, or an iterator equal to @p last if the range is empty.
 	/// The first such element is returned on ties.
+	/// @pre Assigning to a cached score must not modify the input. For @c std::vector<bool>, return a
+	/// @c bool by value rather than a writable proxy from @c std::identity.
 	template <std::forward_iterator It, std::sentinel_for<It> Sentinel, typename Scorer, typename Compare = std::less<>>
 		requires detail::scored_comparable<It, Scorer, Compare>
 	[[nodiscard]] constexpr It max_scored(
@@ -139,7 +152,9 @@ namespace mclo
 
 		It max_it = first;
 		decltype( auto ) first_elem = *max_it;
-		auto max_score = std::invoke( score, std::forward<decltype( first_elem )>( first_elem ) );
+		detail::score_value_t<Scorer, It> max_score(
+			std::invoke( score, std::forward<decltype( first_elem )>( first_elem ) )
+		);
 
 		++first;
 
@@ -147,7 +162,7 @@ namespace mclo
 		{
 			decltype( auto ) elem = *first;
 			decltype( auto ) next_score = std::invoke( score, std::forward<decltype( elem )>( elem ) );
-			if ( std::invoke( compare, std::as_const( max_score ), std::as_const( next_score ) ) )
+			if ( static_cast<bool>( std::invoke( compare, std::as_const( max_score ), std::as_const( next_score ) ) ) )
 			{
 				max_it = first;
 				max_score = std::forward<decltype( next_score )>( next_score );
@@ -167,6 +182,8 @@ namespace mclo
 	/// @param compare Comparator returning @c true when the first score orders before the second.
 	/// @return Iterator to the highest-scored element, or @c std::ranges::end(range) if the range is empty
 	/// (or @c std::ranges::dangling if @p range is a non-borrowed rvalue). The first such element is returned on ties.
+	/// @pre Assigning to a cached score must not modify the input. For @c std::vector<bool>, return a
+	/// @c bool by value rather than a writable proxy from @c std::identity.
 	template <std::ranges::forward_range Range, typename Scorer, typename Compare = std::less<>>
 		requires detail::scored_comparable<std::ranges::iterator_t<Range>, Scorer, Compare>
 	[[nodiscard]] constexpr std::ranges::borrowed_iterator_t<Range>
@@ -203,6 +220,10 @@ namespace mclo
 	/// @return A pair of iterators to the lowest- and highest-scored elements respectively, or
 	/// @c { first, first } (equal to @p last) if the range is empty. On ties, the first lowest-scored
 	/// element and the last highest-scored element are returned.
+	/// @pre Assigning to a cached score must not modify the input. For @c std::vector<bool>, return a
+	/// @c bool by value rather than a writable proxy from @c std::identity.
+	/// @pre Scoring the second element of a pair must not invalidate or change the first element's score.
+	/// Return a value rather than a reference to scratch storage reused on each call.
 	template <std::forward_iterator It, std::sentinel_for<It> Sentinel, typename Scorer, typename Compare = std::less<>>
 		requires detail::scored_comparable<It, Scorer, Compare>
 	[[nodiscard]] constexpr std::pair<It, It> minmax_scored(
@@ -218,7 +239,9 @@ namespace mclo
 		It max_it = first;
 
 		decltype( auto ) first_elem = *first;
-		auto min_score = std::invoke( score, std::forward<decltype( first_elem )>( first_elem ) );
+		detail::score_value_t<Scorer, It> min_score(
+			std::invoke( score, std::forward<decltype( first_elem )>( first_elem ) )
+		);
 
 		if ( ++first == last )
 		{
@@ -227,9 +250,11 @@ namespace mclo
 
 		// Score the second element so min_score and max_score are initialized without copying min_score.
 		decltype( auto ) second_elem = *first;
-		auto max_score = std::invoke( score, std::forward<decltype( second_elem )>( second_elem ) );
+		detail::score_value_t<Scorer, It> max_score(
+			std::invoke( score, std::forward<decltype( second_elem )>( second_elem ) )
+		);
 
-		if ( std::invoke( compare, std::as_const( max_score ), std::as_const( min_score ) ) )
+		if ( static_cast<bool>( std::invoke( compare, std::as_const( max_score ), std::as_const( min_score ) ) ) )
 		{
 			min_it = first;
 			auto temp = std::move( min_score );
@@ -251,12 +276,14 @@ namespace mclo
 
 			if ( ++first == last )
 			{
-				if ( std::invoke( compare, std::as_const( score1 ), std::as_const( min_score ) ) )
+				if ( static_cast<bool>( std::invoke( compare, std::as_const( score1 ), std::as_const( min_score ) ) ) )
 				{
 					min_it = it1;
 					min_score = std::forward<decltype( score1 )>( score1 );
 				}
-				else if ( !std::invoke( compare, std::as_const( score1 ), std::as_const( max_score ) ) )
+				else if ( !static_cast<bool>(
+							  std::invoke( compare, std::as_const( score1 ), std::as_const( max_score ) )
+						  ) )
 				{
 					max_it = it1;
 					max_score = std::forward<decltype( score1 )>( score1 );
@@ -269,14 +296,14 @@ namespace mclo
 			decltype( auto ) score2 = std::invoke( score, std::forward<decltype( elem2 )>( elem2 ) );
 			++first;
 
-			if ( std::invoke( compare, std::as_const( score2 ), std::as_const( score1 ) ) )
+			if ( static_cast<bool>( std::invoke( compare, std::as_const( score2 ), std::as_const( score1 ) ) ) )
 			{
-				if ( std::invoke( compare, std::as_const( score2 ), std::as_const( min_score ) ) )
+				if ( static_cast<bool>( std::invoke( compare, std::as_const( score2 ), std::as_const( min_score ) ) ) )
 				{
 					min_it = it2;
 					min_score = std::forward<decltype( score2 )>( score2 );
 				}
-				if ( !std::invoke( compare, std::as_const( score1 ), std::as_const( max_score ) ) )
+				if ( !static_cast<bool>( std::invoke( compare, std::as_const( score1 ), std::as_const( max_score ) ) ) )
 				{
 					max_it = it1;
 					max_score = std::forward<decltype( score1 )>( score1 );
@@ -284,12 +311,12 @@ namespace mclo
 			}
 			else
 			{
-				if ( std::invoke( compare, std::as_const( score1 ), std::as_const( min_score ) ) )
+				if ( static_cast<bool>( std::invoke( compare, std::as_const( score1 ), std::as_const( min_score ) ) ) )
 				{
 					min_it = it1;
 					min_score = std::forward<decltype( score1 )>( score1 );
 				}
-				if ( !std::invoke( compare, std::as_const( score2 ), std::as_const( max_score ) ) )
+				if ( !static_cast<bool>( std::invoke( compare, std::as_const( score2 ), std::as_const( max_score ) ) ) )
 				{
 					max_it = it2;
 					max_score = std::forward<decltype( score2 )>( score2 );
@@ -312,6 +339,10 @@ namespace mclo
 	/// @return A pair of iterators to the lowest- and highest-scored elements respectively, or a pair equal to
 	/// @c std::ranges::end(range) if the range is empty (or @c std::ranges::dangling if @p range is a
 	/// non-borrowed rvalue). On ties, the first lowest-scored element and the last highest-scored element are returned.
+	/// @pre Assigning to a cached score must not modify the input. For @c std::vector<bool>, return a
+	/// @c bool by value rather than a writable proxy from @c std::identity.
+	/// @pre Scoring the second element of a pair must not invalidate or change the first element's score.
+	/// Return a value rather than a reference to scratch storage reused on each call.
 	template <std::ranges::forward_range Range, typename Scorer, typename Compare = std::less<>>
 		requires detail::scored_comparable<std::ranges::iterator_t<Range>, Scorer, Compare>
 	[[nodiscard]] constexpr std::pair<std::ranges::borrowed_iterator_t<Range>, std::ranges::borrowed_iterator_t<Range>>

@@ -15,6 +15,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -105,6 +106,33 @@ namespace
 		}
 	};
 
+	struct ref_qualified_key
+	{
+		constexpr std::uint32_t operator()( std::uint32_t value ) & noexcept
+		{
+			return value;
+		}
+
+		constexpr std::uint8_t operator()( std::uint32_t value ) && noexcept
+		{
+			return static_cast<std::uint8_t>( value );
+		}
+	};
+
+	using keyed_item = keyed_value<std::uint16_t>;
+
+	struct mismatched_keys
+	{
+		std::uint16_t operator()( keyed_item& ) const;
+		std::int16_t operator()( keyed_item&& ) const;
+	};
+
+	using output_view = decltype( std::views::transform(
+		std::declval<keyed_item ( & )[ 2 ]>(), []( keyed_item& value ) -> keyed_item&& { return std::move( value ); }
+	) );
+	static_assert( mclo::detail::radix_sortable<keyed_item*, std::ranges::iterator_t<output_view>, extract_key> );
+	static_assert( !mclo::detail::radix_sortable<keyed_item*, std::ranges::iterator_t<output_view>, mismatched_keys> );
+
 	template <typename T, typename KeyExtractor, std::size_t DataSize>
 	struct radix_sort_test_case
 	{
@@ -185,6 +213,36 @@ namespace
 		friend constexpr std::ptrdiff_t operator-( const T* ptr, const sized_ptr_sentinel s ) noexcept
 		{
 			return ptr - s.end;
+		}
+	};
+
+	struct throwing_copy_sentinel : sized_ptr_sentinel<std::uint8_t>
+	{
+		explicit throwing_copy_sentinel( const std::uint8_t* ptr = nullptr ) noexcept
+			: sized_ptr_sentinel{ ptr }
+		{
+		}
+
+		throwing_copy_sentinel( const throwing_copy_sentinel& )
+		{
+			throw 1;
+		}
+		throwing_copy_sentinel& operator=( const throwing_copy_sentinel& ) = default;
+	};
+
+	struct throwing_conversion_sentinel : sized_ptr_sentinel<std::uint8_t>
+	{
+		struct result
+		{
+			operator bool() const
+			{
+				throw 1;
+			}
+		};
+
+		friend result operator!=( const std::uint8_t*, throwing_conversion_sentinel ) noexcept
+		{
+			return {};
 		}
 	};
 
@@ -457,6 +515,69 @@ TEST_CASE( "sized sentinel differing from iterator, radix_sort, sorts range", "[
 
 	const auto& actual = result == mclo::radix_sort_result::in_output ? output : source;
 	CHECK( actual == std::array<std::uint16_t, 4>{ 10, 20, 500, 3000 } );
+}
+
+TEST_CASE(
+	"ref-qualified extractor, radix_sort, selects key width from the lvalue overload", "[algorithm][radix_sort]"
+)
+{
+	std::array<std::uint32_t, 2> source{ 256, 0 };
+	std::array<std::uint32_t, 2> output{};
+
+	const auto result = mclo::radix_sort( source, output, ref_qualified_key{} );
+
+	CHECK( result == mclo::radix_sort_result::in_output );
+	CHECK( output == std::array<std::uint32_t, 2>{ 0, 256 } );
+}
+
+TEST_CASE( "throwing sentinel copy, counting_sort and radix_sort, propagate the exception", "[algorithm][radix_sort]" )
+{
+	std::uint8_t source[]{ 2, 1 };
+	std::uint8_t output[ 2 ]{};
+
+	CHECK_THROWS_AS( mclo::counting_sort( source, throwing_copy_sentinel{ source + 2 }, output ), int );
+	CHECK_THROWS_AS( ( void )mclo::radix_sort( source, throwing_copy_sentinel{ source + 2 }, output ), int );
+}
+
+TEST_CASE(
+	"throwing sentinel comparison conversion, counting_sort and radix_sort, propagate the exception",
+	"[algorithm][radix_sort]"
+)
+{
+	std::uint8_t source[]{ 2, 1 };
+	std::uint8_t output[ 2 ]{};
+	const throwing_conversion_sentinel last{ { source + 2 } };
+
+	CHECK_THROWS_AS( mclo::counting_sort( source, last, output ), int );
+	CHECK_THROWS_AS( ( void )mclo::radix_sort( source, last, output ), int );
+}
+
+TEST_CASE(
+	"sized range with unsized sentinel, counting_sort and radix_sort, use stored size", "[algorithm][radix_sort]"
+)
+{
+	struct sentinel
+	{
+		std::uint8_t* end;
+		bool operator==( std::uint8_t* ptr ) const noexcept
+		{
+			return ptr == end;
+		}
+	};
+	std::uint8_t data[]{ 3, 1, 2 };
+	std::ranges::subrange source( std::begin( data ), sentinel{ std::end( data ) }, 3 );
+	std::array<std::uint8_t, 3> output{};
+
+	SECTION( "counting_sort" )
+	{
+		mclo::counting_sort( source, output );
+	}
+	SECTION( "radix_sort" )
+	{
+		CHECK( mclo::radix_sort( source, output ) == mclo::radix_sort_result::in_output );
+	}
+
+	CHECK( output == std::array<std::uint8_t, 3>{ 1, 2, 3 } );
 }
 
 TEST_CASE( "constexpr arrays, counting_sort and radix_sort, evaluate at compile time", "[algorithm][radix_sort]" )

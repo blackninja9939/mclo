@@ -37,7 +37,7 @@ namespace
 		{
 		}
 
-		copy_counted_score( const copy_counted_score& other ) noexcept
+		explicit copy_counted_score( const copy_counted_score& other ) noexcept
 			: value( other.value )
 			, copies( other.copies )
 		{
@@ -72,6 +72,21 @@ namespace
 		bool operator==( const int* ptr ) const noexcept
 		{
 			return *ptr == 0;
+		}
+	};
+
+	struct throwing_inequality_sentinel
+	{
+		const int* end;
+
+		bool operator==( const int* ptr ) const noexcept
+		{
+			return ptr == end;
+		}
+
+		friend bool operator!=( const int*, throwing_inequality_sentinel )
+		{
+			throw 1;
 		}
 	};
 
@@ -307,6 +322,14 @@ TEST_CASE(
 		CHECK( copies == 1 );
 	}
 
+	SECTION( "max_scored directly constructs the score and updates it once" )
+	{
+		copies = 0;
+		const auto max_it = mclo::max_scored( values, std::identity{} );
+		CHECK( max_it == values.begin() + 1 );
+		CHECK( copies == 2 );
+	}
+
 	SECTION( "minmax_scored copies only initial pair when later elements stay within bounds" )
 	{
 		copies = 0;
@@ -315,6 +338,35 @@ TEST_CASE(
 		CHECK( max_it == values.begin() + 1 );
 		CHECK( copies == 2 );
 	}
+}
+
+TEST_CASE(
+	"throwing comparator result conversion, scored extrema, propagate the exception", "[algorithm][minmax_scored]"
+)
+{
+	struct result
+	{
+		operator bool() const
+		{
+			throw 1;
+		}
+	};
+	const int values[]{ 1, 2 };
+	const auto compare = []( int, int ) noexcept { return result{}; };
+
+	CHECK_THROWS_AS( ( void )mclo::min_scored( values, std::identity{}, compare ), int );
+	CHECK_THROWS_AS( ( void )mclo::max_scored( values, std::identity{}, compare ), int );
+	CHECK_THROWS_AS( ( void )mclo::minmax_scored( values, std::identity{}, compare ), int );
+}
+
+TEST_CASE( "throwing sentinel inequality, scored extrema, propagate the exception", "[algorithm][minmax_scored]" )
+{
+	const int values[]{ 1, 2, 3 };
+	const throwing_inequality_sentinel last{ std::end( values ) };
+
+	CHECK_THROWS_AS( ( void )mclo::min_scored( values, last, std::identity{} ), int );
+	CHECK_THROWS_AS( ( void )mclo::max_scored( values, last, std::identity{} ), int );
+	CHECK_THROWS_AS( ( void )mclo::minmax_scored( values, last, std::identity{} ), int );
 }
 
 TEST_CASE( "move-only score type, min/max/minmax_scored, succeeds without copying", "[algorithm][minmax_scored]" )
