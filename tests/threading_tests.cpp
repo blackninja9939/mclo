@@ -78,6 +78,33 @@ namespace
 
 		int value;
 	};
+
+	struct sum_nodes
+	{
+		void operator()( list_node* node ) & noexcept
+		{
+			sum += node->value;
+		}
+
+		int& sum;
+	};
+
+	struct list_tag
+	{
+	};
+
+	using tagged_hook = mclo::intrusive_forward_list_hook<list_tag>;
+	tagged_hook* operator&( tagged_hook& ) = delete;
+
+	struct tagged_node : list_node, tagged_hook
+	{
+		using list_node::list_node;
+
+		void increment() noexcept
+		{
+			++value;
+		}
+	};
 }
 
 TEST_CASE(
@@ -334,4 +361,40 @@ TEST_CASE(
 
 	CHECK( popped_count == total );
 	CHECK( list.empty() );
+}
+
+TEST_CASE(
+	"atomic_intrusive_forward_list, consume with an lvalue-only visitor, visits each node",
+	"[threading][atomic_intrusive_forward_list]"
+)
+{
+	list_node first( 1 );
+	list_node second( 2 );
+	mclo::atomic_intrusive_forward_list<list_node> list;
+	list.push_front( first );
+	list.push_front( second );
+	int sum = 0;
+
+	list.consume( sum_nodes{ sum } );
+
+	CHECK( sum == 3 );
+	CHECK( list.empty() );
+}
+
+TEST_CASE(
+	"atomic_intrusive_forward_list with deleted hook address-of, consume by member pointer, preserves other tag",
+	"[threading][atomic_intrusive_forward_list]"
+)
+{
+	tagged_node node( 1 );
+	mclo::atomic_intrusive_forward_list<tagged_node> other;
+	mclo::atomic_intrusive_forward_list<tagged_node, list_tag> list;
+	other.push_front( node );
+	list.push_front( node );
+
+	list.consume( &tagged_node::increment );
+
+	CHECK( node.value == 2 );
+	CHECK( list.empty() );
+	CHECK( other.pop_front() == std::addressof( node ) );
 }

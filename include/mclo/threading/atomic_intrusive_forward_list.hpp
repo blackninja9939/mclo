@@ -6,6 +6,8 @@
 #include <atomic>
 #include <concepts>
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -13,12 +15,13 @@ namespace mclo
 {
 	/// @brief A lock-free, intrusive, singly linked list with atomic insertion and removal at the front.
 	/// @details Nodes are linked intrusively: each element must derive from @c intrusive_forward_list_hook, so the list
-	/// performs no allocation of its own and never owns its elements. The @c push_front, @c pop_front and @c consume
-	/// operations are safe to call concurrently from multiple threads. The list is also iterable, taking an atomic
-	/// snapshot of the head, which is useful for inspecting or aggregating elements.
-	/// @tparam T The element type. Must derive from @c intrusive_forward_list_hook<Tag>.
+	/// performs no allocation of its own and never owns its elements. Multiple producers may call @c push_front
+	/// concurrently with each other and with a single remover. Iteration takes an atomic snapshot of the head.
+	/// @tparam T A cv-unqualified type publicly and non-virtually derived from @c intrusive_forward_list_hook<Tag>.
 	/// @tparam Tag A tag type allowing a single element to participate in multiple independent lists simultaneously.
-	/// @warning For a given @p Tag an element may only belong to one list at a time.
+	/// @warning Use a single remover thread or externally serialize all removal operations: @c pop_front, @c consume,
+	/// @c clear and moving from this list. Destruction requires exclusive access.
+	/// @warning For a given @p Tag an element may be linked only once, even within the same list.
 	/// @warning Iteration is unsynchronised against concurrent mutation: elements pushed by another thread after the
 	/// snapshot is taken may not be observed, and you must not iterate while any of the elements you do observe are
 	/// being modified by their owning threads.
@@ -26,7 +29,11 @@ namespace mclo
 	class atomic_intrusive_forward_list
 	{
 		using hook_type = intrusive_forward_list_hook<Tag>;
+		static_assert( std::is_same_v<T, std::remove_cv_t<T>>, "T cannot be cv qualified" );
 		static_assert( std::derived_from<T, hook_type>, "T must be derived from the intrusive list hook" );
+		static_assert(
+			requires( hook_type* hook ) { static_cast<T*>( hook ); }, "The intrusive list hook cannot be a virtual base"
+		);
 
 	public:
 		/// @brief The type of elements stored in the list.
@@ -116,22 +123,24 @@ namespace mclo
 
 		/// @brief Atomically inserts an element at the front of the list.
 		/// @param value The element to insert. Its lifetime must outlast its membership in the list.
-		/// @warning The element must not already belong to another list using the same @p Tag.
+		/// @pre The hook for @p Tag must be unlinked from all lists, including this one, and exclusively available
+		/// to the inserting thread.
 		void push_front( reference value ) noexcept
 		{
 			hook_type& hook = value;
 			hook.m_next = m_head.load( std::memory_order_relaxed );
 			while ( !m_head.compare_exchange_weak(
-				hook.m_next, &hook, std::memory_order_release, std::memory_order_relaxed
+				hook.m_next, std::addressof( hook ), std::memory_order_release, std::memory_order_relaxed
 			) )
 			{
 			}
 		}
 
 		/// @brief Atomically removes and returns the element at the front of the list.
+		/// @details The next link is read before removal succeeds. A competing remover could clear that non-atomic
+		/// link while it is being read, even if the node is never destroyed or reused.
 		/// @return A pointer to the removed element, or @c nullptr if the list was empty.
-		/// @warning Because nodes are linked via untagged raw pointers, concurrent calls to @c pop_front from multiple
-		/// threads require external ABA and lifetime protection (e.g. a single consumer or safe memory reclamation).
+		/// @pre No other thread may remove elements from this list during the call.
 		[[nodiscard]] pointer pop_front() noexcept
 		{
 			hook_type* head = m_head.load( std::memory_order_acquire );
@@ -155,22 +164,24 @@ namespace mclo
 		/// @details Exchanges the head for null in a single atomic operation, then walks the detached chain invoking
 		/// @p func with a pointer to each element. Useful for draining the list, for example to destroy or recycle
 		/// every node.
-		/// @tparam Func A callable accepting a @c pointer. Must be nothrow invocable.
+		/// @tparam Func A callable that is nothrow invocable as an lvalue with a @c pointer.
 		/// @param func The callable invoked once with each detached element.
-		template <std::invocable<pointer> Func>
-			requires( std::is_nothrow_invocable_v<Func, pointer> )
+		/// @pre No other thread may remove elements from this list during the call.
+		template <typename Func>
+			requires( std::is_nothrow_invocable_v<Func&, pointer> )
 		void consume( Func func ) noexcept
 		{
 			hook_type* head = m_head.exchange( nullptr, std::memory_order_acq_rel );
 			while ( head )
 			{
 				hook_type* const next = std::exchange( head->m_next, nullptr );
-				func( cast( head ) );
+				std::invoke( func, cast( head ) );
 				head = next;
 			}
 		}
 
 		/// @brief Atomically detaches and discards all elements.
+		/// @pre No other thread may remove elements from this list during the call.
 		/// @note As the list is non-owning the elements themselves are left untouched.
 		void clear() noexcept
 		{
