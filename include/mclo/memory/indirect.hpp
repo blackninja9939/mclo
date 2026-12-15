@@ -110,7 +110,6 @@ namespace mclo
 			else
 			{
 				static_assert( sizeof( T ) != 0, "T must be complete" );
-				static_assert( std::is_move_constructible_v<T>, "T must be move constructible" );
 				if ( m_alloc == other.m_alloc )
 				{
 					m_ptr = std::exchange( other.m_ptr, nullptr );
@@ -199,47 +198,16 @@ namespace mclo
 				return *this;
 			}
 
-			constexpr bool update_alloc = alloc_traits::propagate_on_container_copy_assignment::value;
-			if ( other.valueless_after_move() )
+			if constexpr ( alloc_traits::propagate_on_container_copy_assignment::value )
 			{
-				if constexpr ( update_alloc )
-				{
-					allocator_type new_alloc( other.m_alloc );
-					destroy();
-					m_alloc = std::move( new_alloc );
-				}
-				else
-				{
-					destroy();
-				}
-				return *this;
-			}
-
-			if ( !valueless_after_move()
-				 && ( !update_alloc || alloc_traits::is_always_equal::value || m_alloc == other.m_alloc ) )
-			{
-				*m_ptr = *other;
-				if constexpr ( update_alloc )
-				{
-					m_alloc = other.m_alloc;
-				}
+				// Assigning the value can destroy a nested source wrapper.
+				allocator_type new_alloc( other.m_alloc );
+				copy_assign( other, new_alloc );
+				m_alloc = new_alloc;
 			}
 			else
 			{
-				if constexpr ( update_alloc )
-				{
-					allocator_type new_alloc( other.m_alloc );
-					pointer tmp = create( new_alloc, *other );
-					const pointer old_ptr = std::exchange( m_ptr, tmp );
-					destroy( old_ptr );
-					m_alloc = std::move( new_alloc );
-				}
-				else
-				{
-					pointer tmp = create( m_alloc, *other );
-					const pointer old_ptr = std::exchange( m_ptr, tmp );
-					destroy( old_ptr );
-				}
+				copy_assign( other, m_alloc );
 			}
 
 			return *this;
@@ -249,50 +217,34 @@ namespace mclo
 			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
 		)
 		{
-			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
-			if constexpr ( !update_alloc && !alloc_traits::is_always_equal::value )
-			{
-				static_assert( std::is_move_constructible_v<T>, "T must be move constructible" );
-			}
-
 			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
 
-			if ( other.valueless_after_move() )
+			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
+			if constexpr ( !update_alloc && !alloc_traits::is_always_equal::value )
 			{
-				destroy();
-				if constexpr ( update_alloc )
-				{
-					m_alloc = std::move( other.m_alloc );
-				}
-				return *this;
-			}
-
-			if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
-			{
-				const pointer old_ptr = std::exchange( m_ptr, std::exchange( other.m_ptr, nullptr ) );
-				destroy( old_ptr );
-				if constexpr ( update_alloc )
-				{
-					m_alloc = std::move( other.m_alloc );
-				}
-			}
-			else
-			{
-				if ( m_alloc == other.m_alloc )
-				{
-					const pointer old_ptr = std::exchange( m_ptr, std::exchange( other.m_ptr, nullptr ) );
-					destroy( old_ptr );
-				}
-				else
+				static_assert( std::is_move_constructible_v<T>, "T must be move constructible" );
+				if ( !other.valueless_after_move() && m_alloc != other.m_alloc )
 				{
 					pointer tmp = create( m_alloc, *std::move( other ) );
 					other.destroy();
-					const pointer old_ptr = std::exchange( m_ptr, tmp );
-					destroy( old_ptr );
+					destroy( std::exchange( m_ptr, tmp ) );
+					return *this;
 				}
+			}
+
+			const pointer old_ptr = std::exchange( m_ptr, std::exchange( other.m_ptr, nullptr ) );
+			if constexpr ( update_alloc )
+			{
+				allocator_type new_alloc( std::move( other.m_alloc ) );
+				destroy( old_ptr );
+				m_alloc = std::move( new_alloc );
+			}
+			else
+			{
+				destroy( old_ptr );
 			}
 
 			return *this;
@@ -386,6 +338,23 @@ namespace mclo
 		}
 
 	private:
+		constexpr void copy_assign( const indirect& other, allocator_type& alloc )
+		{
+			if ( other.valueless_after_move() )
+			{
+				destroy();
+			}
+			else if ( !valueless_after_move() && ( alloc_traits::is_always_equal::value || m_alloc == other.m_alloc ) )
+			{
+				*m_ptr = *other;
+			}
+			else
+			{
+				pointer tmp = create( alloc, *other );
+				destroy( std::exchange( m_ptr, tmp ) );
+			}
+		}
+
 		constexpr void destroy( pointer ptr ) noexcept
 		{
 			if ( ptr )
@@ -432,7 +401,7 @@ namespace mclo
 		{
 			return lhs.valueless_after_move() == rhs.valueless_after_move();
 		}
-		return *lhs == *rhs;
+		return static_cast<bool>( *lhs == *rhs );
 	}
 
 	template <typename T, typename A, typename U, typename AA>
@@ -461,7 +430,7 @@ namespace mclo
 		{
 			return false;
 		}
-		return *lhs == rhs;
+		return static_cast<bool>( *lhs == rhs );
 	}
 
 	template <typename T, typename A, typename U>

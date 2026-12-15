@@ -110,7 +110,7 @@ namespace mclo
 				}
 				else
 				{
-					m_ptr = create( m_alloc, other.m_ptr->m_value );
+					m_ptr = create( m_alloc, *other );
 				}
 			}
 		}
@@ -256,39 +256,21 @@ namespace mclo
 				return *this;
 			}
 
-			constexpr bool update_alloc = alloc_traits::propagate_on_container_copy_assignment::value;
-			if ( other.valueless_after_move() )
+			if constexpr ( alloc_traits::propagate_on_container_copy_assignment::value )
 			{
-				destroy();
+				const allocator_type new_alloc( other.m_alloc );
+				share( other.m_ptr );
+				m_alloc = new_alloc;
 			}
-			else if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
+			else if ( alloc_traits::is_always_equal::value || other.valueless_after_move() || m_alloc == other.m_alloc )
 			{
-				if ( m_ptr != other.m_ptr )
-				{
-					other.m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
-					destroy();
-					m_ptr = other.m_ptr;
-				}
-			}
-			else if ( m_alloc == other.m_alloc )
-			{
-				if ( m_ptr != other.m_ptr )
-				{
-					other.m_ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
-					destroy();
-					m_ptr = other.m_ptr;
-				}
+				share( other.m_ptr );
 			}
 			else
 			{
 				storage_pointer tmp = create( m_alloc, *other );
 				destroy();
 				m_ptr = tmp;
-			}
-
-			if constexpr ( update_alloc )
-			{
-				m_alloc = other.m_alloc;
 			}
 
 			return *this;
@@ -303,45 +285,40 @@ namespace mclo
 			alloc_traits::propagate_on_container_move_assignment::value || alloc_traits::is_always_equal::value
 		)
 		{
-			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
-			if constexpr ( !update_alloc && !alloc_traits::is_always_equal::value )
-			{
-				static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
-			}
-
 			if ( this == std::addressof( other ) )
 			{
 				return *this;
 			}
 
-			if ( other.valueless_after_move() )
+			constexpr bool update_alloc = alloc_traits::propagate_on_container_move_assignment::value;
+			if constexpr ( !update_alloc && !alloc_traits::is_always_equal::value )
 			{
-				destroy();
+				static_assert( std::is_copy_constructible_v<T>, "T must be copy constructible" );
+				if ( !other.valueless_after_move() && m_alloc != other.m_alloc )
+				{
+					storage_pointer tmp = other.m_ptr->m_counter.load( std::memory_order_acquire ) == 1
+						? create( m_alloc, std::move( other.m_ptr->m_value ) )
+						: create( m_alloc, *other );
+					other.destroy();
+					destroy();
+					m_ptr = tmp;
+					return *this;
+				}
 			}
-			else if constexpr ( update_alloc || alloc_traits::is_always_equal::value )
+
+			// The source wrapper may be a subobject of the value being released.
+			const storage_pointer ptr = std::exchange( other.m_ptr, nullptr );
+			if constexpr ( update_alloc )
 			{
+				allocator_type new_alloc( std::move( other.m_alloc ) );
 				destroy();
-				m_ptr = std::exchange( other.m_ptr, nullptr );
-			}
-			else if ( m_alloc == other.m_alloc )
-			{
-				destroy();
-				m_ptr = std::exchange( other.m_ptr, nullptr );
+				m_alloc = std::move( new_alloc );
 			}
 			else
 			{
-				storage_pointer tmp = other.m_ptr->m_counter.load( std::memory_order_acquire ) == 1
-					? create( m_alloc, std::move( other.m_ptr->m_value ) )
-					: create( m_alloc, std::as_const( other.m_ptr->m_value ) );
 				destroy();
-				other.destroy();
-				m_ptr = tmp;
 			}
-
-			if constexpr ( update_alloc )
-			{
-				m_alloc = std::move( other.m_alloc );
-			}
+			m_ptr = ptr;
 
 			return *this;
 		}
@@ -427,6 +404,7 @@ namespace mclo
 		/// invoking @p func. If unique, invokes @p func directly on the existing value.
 		/// @param func A callable invoked as @c func(T&) to mutate the value.
 		/// @pre The instance must not be valueless.
+		/// @pre The callback must not access this wrapper, including copying it.
 		/// @warning Calling @c modify() concurrently on the same instance is a data race and requires
 		/// external synchronization. Pass the @c copy_on_write by value to each thread rather than
 		/// sharing a reference, the copy-on-write invariant handles the rest.
@@ -456,6 +434,7 @@ namespace mclo
 		/// @param transform A callable invoked as @c transform(const T&) returning a @p T to construct
 		/// the new value when shared.
 		/// @pre The instance must not be valueless.
+		/// @pre Neither callback may access this wrapper, including copying it.
 		/// @warning Calling @c modify() concurrently on the same instance is a data race and requires
 		/// external synchronization. Pass the @c copy_on_write by value to each thread rather than
 		/// sharing a reference, the copy-on-write invariant handles the rest.
@@ -526,6 +505,19 @@ namespace mclo
 		using storage_alloc = typename alloc_traits::template rebind_alloc<storage>;
 		using storage_alloc_traits = typename std::allocator_traits<storage_alloc>;
 		using storage_pointer = typename storage_alloc_traits::pointer;
+
+		void share( storage_pointer ptr ) noexcept
+		{
+			if ( m_ptr != ptr )
+			{
+				if ( ptr )
+				{
+					ptr->m_counter.fetch_add( 1, std::memory_order_relaxed );
+				}
+				destroy();
+				m_ptr = ptr;
+			}
+		}
 
 		void destroy() noexcept
 		{
@@ -610,7 +602,7 @@ namespace mclo
 			}
 		}
 
-		return *lhs == *rhs;
+		return static_cast<bool>( *lhs == *rhs );
 	}
 
 	template <typename T, typename A, typename U, typename AA>
@@ -649,7 +641,7 @@ namespace mclo
 		{
 			return false;
 		}
-		return *lhs == rhs;
+		return static_cast<bool>( *lhs == rhs );
 	}
 
 	template <typename T, typename A, typename U>

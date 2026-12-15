@@ -70,6 +70,67 @@ namespace
 			m_destroyed = true;
 		}
 	};
+
+	using poly = mclo::polymorphic<abstract_base>;
+	static_assert( std::same_as<decltype( *std::declval<poly&&>() ), abstract_base&> );
+	static_assert( std::same_as<decltype( *std::declval<const poly&&>() ), const abstract_base&> );
+
+	struct allocator_moved : concrete
+	{
+		using concrete::concrete;
+		bool m_moved = false;
+		allocator_moved( const allocator_moved& ) = default;
+		allocator_moved( allocator_moved&& ) = delete;
+	};
+
+	template <typename T>
+	struct hook_allocator
+	{
+		using value_type = T;
+		int* m_live;
+
+		explicit hook_allocator( int& live ) noexcept
+			: m_live( &live )
+		{
+		}
+		template <typename U>
+		hook_allocator( const hook_allocator<U>& other ) noexcept
+			: m_live( other.m_live )
+		{
+		}
+
+		T* allocate( std::size_t count )
+		{
+			return std::allocator<T>{}.allocate( count );
+		}
+		void deallocate( T* ptr, std::size_t count ) noexcept
+		{
+			std::allocator<T>{}.deallocate( ptr, count );
+		}
+		bool operator==( const hook_allocator& ) const noexcept = default;
+
+		template <typename... Args>
+		void construct( allocator_moved* ptr, Args&&... args )
+			requires std::same_as<T, abstract_base>
+		{
+			std::construct_at( ptr, std::forward<Args>( args )... );
+			++*m_live;
+		}
+
+		void construct( allocator_moved* ptr, allocator_moved&& source )
+			requires std::same_as<T, abstract_base>
+		{
+			construct( ptr, std::exchange( source.m_value, -1 ) );
+			ptr->m_moved = true;
+		}
+
+		void destroy( allocator_moved* ptr ) noexcept
+			requires std::same_as<T, abstract_base>
+		{
+			std::destroy_at( ptr );
+			--*m_live;
+		}
+	};
 }
 
 TEST_CASE( "mclo::polymorphic default construction", "[polymorphic]" )
@@ -268,6 +329,40 @@ TEST_CASE(
 
 	first = copied;
 	CHECK( first->get_value() == 42 );
+}
+
+TEST_CASE( "always-equal fancy allocator, move copy-only derived value, transfers ownership", "[polymorphic]" )
+{
+	using wrapper = mclo::polymorphic<abstract_base, fancy_allocator<abstract_base>>;
+	wrapper source( std::in_place_type<allocator_moved>, 42 );
+	const auto original = source.operator->();
+
+	wrapper target( std::allocator_arg, source.get_allocator(), std::move( source ) );
+
+	CHECK( target.operator->() == original );
+	CHECK( target->get_value() == 42 );
+}
+
+TEST_CASE(
+	"polymorphic with custom allocator hooks, move across allocators, uses base allocator for derived value",
+	"[polymorphic]"
+)
+{
+	using alloc = hook_allocator<abstract_base>;
+	using wrapper = mclo::polymorphic<abstract_base, alloc>;
+	int first = 0, second = 0;
+	{
+		wrapper source( std::allocator_arg, alloc( first ), std::in_place_type<allocator_moved>, 42 );
+		CHECK( first == 1 );
+
+		wrapper target( std::allocator_arg, alloc( second ), std::move( source ) );
+
+		CHECK( first == 0 );
+		CHECK( second == 1 );
+		CHECK( target->get_value() == 42 );
+		CHECK( static_cast<const allocator_moved&>( *target ).m_moved );
+	}
+	CHECK( second == 0 );
 }
 
 TEST_CASE(

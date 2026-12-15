@@ -52,6 +52,7 @@ add_executable( tests
 	"indirect_tests.cpp"
 	"polymorphic_tests.cpp"
 	"copy_on_write_tests.cpp"
+	"value_wrapper_tests.cpp"
 	"checked_math_tests.cpp"
 	"overflowing_math_tests.cpp"
 	"saturated_math_tests.cpp"

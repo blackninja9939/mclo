@@ -8,6 +8,7 @@
 #include "mclo/allocator/arena_allocator.hpp"
 
 #include <limits>
+#include <optional>
 #include <string>
 
 namespace
@@ -168,6 +169,23 @@ TEST_CASE( "copy_on_write, allocator move construct same allocator, steals stora
 	CHECK( cow2.get_allocator() == arena );
 }
 
+TEST_CASE( "pmr::copy_on_write with unequal resources, deep copy, uses the const copy constructor", "[copy_on_write]" )
+{
+	struct value
+	{
+		value() = default;
+		value( const value& ) = default;
+		value( value& ) = delete;
+	};
+
+	std::pmr::monotonic_buffer_resource first, second;
+	const mclo::pmr::copy_on_write<value> source( std::allocator_arg, &first );
+
+	const mclo::pmr::copy_on_write<value> copy( std::allocator_arg, &second, source );
+
+	CHECK_FALSE( copy.identical_to( source ) );
+}
+
 TEST_CASE( "copy_on_write, allocator move construct different allocator, creates new storage", "[copy_on_write]" )
 {
 	mclo::memory_arena arena1( 256 );
@@ -239,6 +257,31 @@ TEST_CASE( "copy_on_write, copy assign to self, no change", "[copy_on_write]" )
 
 	CHECK( *cow == 42 );
 	CHECK( cow.use_count() == 1 );
+}
+
+TEST_CASE( "recursive copy_on_write, assign from owned child, retains child storage", "[copy_on_write]" )
+{
+	struct node
+	{
+		int m_value = 0;
+		mutable std::optional<mclo::copy_on_write<node>> m_child;
+	};
+
+	mclo::copy_on_write<node> root;
+	root->m_child.emplace( std::in_place, 42, std::nullopt );
+
+	SECTION( "copy" )
+	{
+		root = *root->m_child;
+	}
+	SECTION( "move" )
+	{
+		root = std::move( *root->m_child );
+	}
+
+	REQUIRE_FALSE( root.valueless_after_move() );
+	CHECK( root->m_value == 42 );
+	CHECK( root.use_count() == 1 );
 }
 
 TEST_CASE( "copy_on_write, copy assign from valueless, target becomes valueless", "[copy_on_write]" )

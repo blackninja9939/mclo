@@ -436,7 +436,7 @@ TEST_CASE( "indirect of non-comparable type, equality_comparable concept, evalua
 }
 
 TEST_CASE(
-	"pmr::indirect with unequal resources, copy assign into non-valueless target, reuses existing allocation",
+	"pmr::indirect with unequal resources, copy assign into non-valueless target, constructs a replacement",
 	"[indirect]"
 )
 {
@@ -448,6 +448,35 @@ TEST_CASE(
 
 	target = source;
 
-	CHECK( target.operator->() == original_addr );
+	CHECK( target.operator->() != original_addr );
+	CHECK( target.get_allocator().resource() == &resource1 );
 	CHECK( *target == 99 );
+}
+
+TEST_CASE( "pmr::indirect with allocator-only move, move across resources, uses allocator construction", "[indirect]" )
+{
+	struct value
+	{
+		using allocator_type = std::pmr::polymorphic_allocator<value>;
+		std::pmr::memory_resource* m_resource;
+
+		value() = default;
+		explicit value( allocator_type alloc )
+			: m_resource( alloc.resource() )
+		{
+		}
+		value( value&& ) = delete;
+		value( value&&, allocator_type alloc )
+			: m_resource( alloc.resource() )
+		{
+		}
+	};
+
+	std::pmr::monotonic_buffer_resource first, second;
+	mclo::pmr::indirect<value> source( std::allocator_arg, &first );
+
+	mclo::pmr::indirect<value> target( std::allocator_arg, &second, std::move( source ) );
+
+	CHECK( source.valueless_after_move() );
+	CHECK( target->m_resource == &second );
 }
