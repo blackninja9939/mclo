@@ -10,7 +10,9 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -22,6 +24,44 @@ static_assert( !std::is_move_assignable_v<mclo::condition_variable> );
 
 namespace
 {
+#ifdef MCLO_OS_WINDOWS
+	struct stepped_clock
+	{
+		using duration = std::chrono::milliseconds;
+		using rep = duration::rep;
+		using period = duration::period;
+		using time_point = std::chrono::time_point<stepped_clock>;
+		static constexpr bool is_steady = false;
+		static inline thread_local int reads = 0;
+
+		static time_point now() noexcept
+		{
+			return time_point{ duration{ reads++ / 2 } };
+		}
+	};
+
+	struct throwing_rep
+	{
+		constexpr explicit throwing_rep( const int value = 0 )
+			: m_value( value )
+		{
+		}
+
+		operator double() const
+		{
+			if ( m_value != 0 )
+			{
+				throw std::runtime_error( "duration conversion" );
+			}
+			return 0;
+		}
+
+		auto operator<=>( const throwing_rep& ) const = default;
+
+		int m_value;
+	};
+#endif
+
 	struct list_node : mclo::intrusive_forward_list_hook<>
 	{
 		explicit list_node( const int v ) noexcept
@@ -73,6 +113,75 @@ TEST_CASE(
 
 	CHECK_FALSE( result );
 }
+
+#ifdef MCLO_OS_WINDOWS
+TEST_CASE(
+	"condition_variable, native wait expires before the deadline, returns a spurious wakeup",
+	"[threading][condition_variable]"
+)
+{
+	mclo::mutex mtx;
+	mclo::condition_variable cv;
+	std::unique_lock lock( mtx );
+	stepped_clock::reads = 0;
+	const stepped_clock::time_point deadline{ std::chrono::milliseconds{ 1 } };
+
+	CHECK( cv.wait_until( lock, deadline ) == std::cv_status::no_timeout );
+	CHECK( lock.owns_lock() );
+}
+
+TEST_CASE(
+	"condition_variable, nonpositive wait_for, checks the predicate again on timeout", "[threading][condition_variable]"
+)
+{
+	mclo::mutex mtx;
+	mclo::condition_variable cv;
+	std::unique_lock lock( mtx );
+
+	for ( const auto timeout : { std::chrono::hours::zero(), std::chrono::hours::min() } )
+	{
+		int calls = 0;
+		CHECK( cv.wait_for( lock, timeout, [ & ] { return ++calls == 2; } ) );
+	}
+}
+
+TEST_CASE(
+	"condition_variable, throwing duration conversion, preserves the lock and original deadline",
+	"[threading][condition_variable]"
+)
+{
+	using duration = std::chrono::duration<throwing_rep, std::nano>;
+	using time_point = std::chrono::time_point<std::chrono::steady_clock, duration>;
+	mclo::mutex mtx;
+	mclo::condition_variable cv;
+	std::unique_lock lock( mtx );
+
+	SECTION( "wait_for propagates conversion exceptions" )
+	{
+		CHECK_THROWS_AS( cv.wait_for( lock, duration{ throwing_rep{ 1 } } ), std::runtime_error );
+	}
+
+	SECTION( "wait_until snapshots the deadline before invoking the predicate" )
+	{
+		time_point deadline{};
+		CHECK_FALSE( cv.wait_until( lock, deadline, [ & ] {
+			deadline = time_point{ duration{ throwing_rep{ 1 } } };
+			return false;
+		} ) );
+	}
+	CHECK( lock.owns_lock() );
+}
+
+TEST_CASE( "condition_variable, wait_for NaN, times out immediately", "[threading][condition_variable]" )
+{
+	mclo::mutex mtx;
+	mclo::condition_variable cv;
+	std::unique_lock lock( mtx );
+	const std::chrono::duration<double> timeout{ std::numeric_limits<double>::quiet_NaN() };
+
+	CHECK( cv.wait_for( lock, timeout ) == std::cv_status::timeout );
+}
+#endif
 
 TEST_CASE(
 	"adaptive_waiter, repeated wait calls, escalates from spinning to yielding cleanly", "[threading][adaptive_waiter]"
