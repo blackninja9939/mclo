@@ -5,6 +5,8 @@
 #include "mclo/random/random_generator.hpp"
 #include "mclo/random/xoshiro256plusplus.hpp"
 
+#include <limits>
+#include <stdexcept>
 #include <thread>
 
 namespace
@@ -82,6 +84,13 @@ TEST_CASE( "empty work_stealing_deque, is empty", "[work_stealing_deque]" )
 	test_queue queue( 1 );
 	CHECK( queue.size() == 0u );
 	CHECK( queue.empty() );
+}
+
+TEST_CASE( "work_stealing_deque, unrepresentable ring size, throws before allocating", "[work_stealing_deque]" )
+{
+	constexpr auto max_size = std::numeric_limits<std::size_t>::max();
+	CHECK_THROWS_AS( test_queue( max_size ), std::length_error );
+	CHECK_THROWS_AS( test_queue( max_size / sizeof( std::atomic<int> ) + 1 ), std::length_error );
 }
 
 TEST_CASE( "empty work_stealing_deque, capacity, is correct", "[work_stealing_deque]" )
@@ -235,33 +244,32 @@ TEST_CASE( "work_stealing_queue test with 8 thieves", "[work_stealing_deque]" )
 }
 
 TEST_CASE(
-	"work_stealing_deque with multi-word trivially copyable struct, push pop and steal, preserve fields",
-	"[work_stealing_deque]"
+	"work_stealing_deque with lock-free aggregate slots, push pop and steal, preserve fields", "[work_stealing_deque]"
 )
 {
-	struct wide_item
+	struct item
 	{
-		std::uint64_t a = 0;
-		std::uint64_t b = 0;
-		std::uint64_t c = 0;
-		bool operator==( const wide_item& ) const = default;
+		std::uint32_t a = 0;
+		std::uint16_t b = 0;
+		std::uint16_t c = 0;
+		bool operator==( const item& ) const = default;
 	};
 
-	mclo::work_stealing_deque<wide_item> queue( 2 );
+	mclo::work_stealing_deque<item> queue( 1 );
 	static_assert( noexcept( queue.pop() ) );
 	static_assert( noexcept( queue.steal() ) );
 	static_assert( noexcept( queue.size() ) );
 	static_assert( noexcept( queue.empty() ) );
 	static_assert( noexcept( queue.capacity() ) );
 
-	queue.push( wide_item{ 1, 2, 3 } );
-	queue.push( wide_item{ 4, 5, 6 } );
+	queue.push( item{ 1, 2, 3 } );
+	queue.push( item{ 4, 5, 6 } );
 
 	const auto stolen = queue.steal();
 	REQUIRE( stolen.has_value() );
-	CHECK( *stolen == wide_item{ 1, 2, 3 } );
+	CHECK( *stolen == item{ 1, 2, 3 } );
 
 	const auto popped = queue.pop();
 	REQUIRE( popped.has_value() );
-	CHECK( *popped == wide_item{ 4, 5, 6 } );
+	CHECK( *popped == item{ 4, 5, 6 } );
 }

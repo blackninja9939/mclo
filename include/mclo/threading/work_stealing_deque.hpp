@@ -8,9 +8,11 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -23,18 +25,19 @@ namespace mclo
 	/// Nhat Minh Le, Antoniu Pop, Albert Cohen, and Francesco Zappa Nardelli. Internally stores each ring slot in a
 	/// @c std::atomic<T> (accessed with relaxed ordering) so speculative loads in @ref steal cannot form a C++ data
 	/// race against concurrent wrap-around stores by the owning thread.
-	/// @tparam T The type of elements stored in the deque. Must be trivially copyable, trivially destructible, and
-	/// default constructible.
+	/// @tparam T A nothrow default constructible type for which @c std::atomic<T> is always lock-free.
 	template <typename T>
 	class work_stealing_deque
 	{
 	public:
 		static_assert( std::is_trivially_destructible_v<T>, "T must be trivially destructible" );
 		static_assert( std::is_trivially_copyable_v<T>, "T must be trivially copyable" );
-		static_assert( std::is_default_constructible_v<T>, "T must be default constructible" );
+		static_assert( std::is_nothrow_default_constructible_v<T>, "T must be nothrow default constructible" );
+		static_assert( std::atomic<T>::is_always_lock_free, "Deque slots must be lock-free" );
 
 		/// @brief Construct a new work stealing deque object.
 		/// @param capacity The initial capacity of the deque. Will be rounded up to the next power of two (minimum 1).
+		/// @throws std::length_error If the rounded capacity exceeds the maximum ring size.
 		explicit work_stealing_deque( const std::size_t capacity = 1024 )
 			: m_storage( nullptr )
 		{
@@ -83,6 +86,7 @@ namespace mclo
 		/// @brief Push a value onto the deque.
 		/// @details Will resize the internal storage if full. Old storage is only deleted on destruction of the deque.
 		/// @param value The value to push.
+		/// @throws std::length_error If the deque cannot grow beyond its maximum ring size.
 		/// @warning Can only be called by the thread owning the deque.
 		void push( T value )
 		{
@@ -99,9 +103,11 @@ namespace mclo
 				m_storage.store( storage, std::memory_order_release );
 			}
 
-			// Store value and publish new bottom
+			// The release fence also publishes the slot to thieves reading a later relaxed bottom store in pop.
+			// Since C++20 those stores would not extend a release store's release sequence.
 			storage->store( bottom, value );
-			m_bottom.store( bottom + 1, std::memory_order_release );
+			std::atomic_thread_fence( std::memory_order_release );
+			m_bottom.store( bottom + 1, std::memory_order_relaxed );
 		}
 
 		/// @brief Pop a value from the deque.
@@ -184,31 +190,30 @@ namespace mclo
 		using slot_type = std::atomic<T>;
 
 		/// @brief Internal ring storage for the deque.
-		/// @details Allocated as one allocation including its mask followed by the atomic slots. Slots are accessed by
-		/// offsetting the this pointer.
+		/// @details The header and atomic slot array share a single allocation.
 		/// @warning Must be allocated with allocate_storage and deallocated with deallocate_storage.
 		class ring_storage
 		{
 		public:
-			explicit ring_storage( const std::size_t pow2_capacity ) noexcept
+			ring_storage( const std::size_t pow2_capacity, slot_type* const slots ) noexcept
 				: m_mask( pow2_capacity - 1 )
+				, m_slots( slots )
 			{
-				std::uninitialized_value_construct_n( raw_data(), pow2_capacity );
 			}
 
 			~ring_storage()
 			{
-				std::destroy_n( data(), capacity() );
+				std::destroy_n( m_slots, capacity() );
 			}
 
 			void store( const std::int64_t index, const T value ) noexcept
 			{
-				data()[ static_cast<std::size_t>( index ) & m_mask ].store( value, std::memory_order_relaxed );
+				m_slots[ static_cast<std::size_t>( index ) & m_mask ].store( value, std::memory_order_relaxed );
 			}
 
 			[[nodiscard]] T load( const std::int64_t index ) const noexcept
 			{
-				return data()[ static_cast<std::size_t>( index ) & m_mask ].load( std::memory_order_relaxed );
+				return m_slots[ static_cast<std::size_t>( index ) & m_mask ].load( std::memory_order_relaxed );
 			}
 
 			[[nodiscard]] std::size_t capacity() const noexcept
@@ -227,38 +232,33 @@ namespace mclo
 			}
 
 		private:
-			slot_type* raw_data() noexcept
-			{
-				return reinterpret_cast<slot_type*>( reinterpret_cast<std::byte*>( this ) + ring_storage_data_offset );
-			}
-			slot_type* data() noexcept
-			{
-				return std::launder( raw_data() );
-			}
-			const slot_type* data() const noexcept
-			{
-				return std::launder(
-					reinterpret_cast<const slot_type*>(
-						reinterpret_cast<const std::byte*>( this ) + ring_storage_data_offset
-					)
-				);
-			}
-
-			std::size_t m_mask{ 0 };
+			std::size_t m_mask;
+			slot_type* m_slots;
 		};
 
 		static constexpr std::size_t ring_storage_alignment = std::max( alignof( ring_storage ), alignof( slot_type ) );
 		static constexpr std::size_t ring_storage_data_offset =
 			align_up( sizeof( ring_storage ), alignof( slot_type ) );
+		static constexpr std::size_t max_capacity = std::bit_floor(
+			( static_cast<std::size_t>( std::numeric_limits<std::ptrdiff_t>::max() ) - ring_storage_data_offset )
+			/ sizeof( slot_type )
+		);
 
 		[[nodiscard]] static ring_storage* allocate_storage( std::size_t capacity )
 		{
-			capacity = std::bit_ceil( std::max<std::size_t>( capacity, 1 ) );
+			// The header leaves enough headroom that doubling any existing capacity fits in size_t.
+			if ( capacity > max_capacity )
+			{
+				throw std::length_error( "work_stealing_deque capacity exceeds maximum ring size" );
+			}
+			capacity = std::bit_ceil( capacity );
 
 			const std::size_t memory_size = ring_storage_data_offset + ( sizeof( slot_type ) * capacity );
 
 			void* ptr = ::operator new( memory_size, std::align_val_t( ring_storage_alignment ) );
-			return ::new ( ptr ) ring_storage( capacity );
+			auto* allocation = ::new ( ptr ) std::byte[ memory_size ];
+			auto* slots = ::new ( allocation + ring_storage_data_offset ) slot_type[ capacity ]();
+			return ::new ( allocation ) ring_storage( capacity, slots );
 		}
 
 		static void deallocate_storage( ring_storage* storage ) noexcept

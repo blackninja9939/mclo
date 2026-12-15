@@ -1,12 +1,15 @@
 #pragma once
 
 #include "mclo/debug/assert.hpp"
+#include "mclo/memory/detail/clear_padding.hpp"
 #include "mclo/platform/arch_detection.hpp"
 #include "mclo/platform/compiler_detection.hpp"
 
 #include <atomic>
 #include <bit>
 #include <cstdint>
+#include <cstring>
+#include <memory>
 #include <type_traits>
 
 /// @brief Defined to @c 1 when the platform provides a native 128-bit atomic compare exchange (x86-64 and ARM64),
@@ -58,7 +61,7 @@ namespace mclo
 		static_assert( sizeof( storage128 ) == 16 );
 #endif
 
-#if defined( MCLO_COMPILER_MSVC ) && MCLO_HAS_ATOMIC128
+#if ( defined( MCLO_COMPILER_MSVC ) || defined( MCLO_ARCH_ARM ) ) && MCLO_HAS_ATOMIC128
 		[[nodiscard]] constexpr std::memory_order strongest_memory_order(
 			const std::memory_order success, const std::memory_order failure
 		) noexcept
@@ -91,7 +94,9 @@ namespace mclo
 			}
 			return std::memory_order_relaxed;
 		}
+#endif
 
+#if defined( MCLO_COMPILER_MSVC ) && MCLO_HAS_ATOMIC128
 		// Returns non-zero on success. On failure @p expected is updated with the current value.
 		[[nodiscard]] inline unsigned char atomic128_compare_exchange(
 			storage128* const destination,
@@ -150,9 +155,9 @@ namespace mclo
 	/// builtins on GCC and Clang); on ARM64 it lowers to the 128-bit load/store exclusive pair. The full 128 bit width
 	/// allows pairing a pointer with a 64 bit counter without risking ABA on the counter, which is the basis for the
 	/// lock-free @c atomic_shared_ptr.
-	/// @tparam T A trivially copyable type that is exactly 16 bytes wide.
-	/// @warning Compare-exchange operations compare all 16 bytes bitwise, including any padding bytes within @p T.
-	/// Prefer types without padding or zero-initialise padding before passing values to @c compare_exchange_*.
+	/// @tparam T An unqualified, trivially copyable 16-byte type supporting copy and move construction and assignment.
+	/// @note Compare-exchange compares value bits, not @c operator==. Padding is cleared using compiler builtins.
+	/// @pre On compilers without a padding-clearing builtin, @p T must have no padding bits.
 	template <typename T>
 	class atomic128
 	{
@@ -160,6 +165,12 @@ namespace mclo
 			MCLO_HAS_ATOMIC128, "atomic128 requires a 128-bit compare exchange, only x86-64 and ARM64 are supported"
 		);
 		static_assert( std::is_trivially_copyable_v<T>, "atomic128 requires a trivially copyable type" );
+		static_assert( std::is_same_v<T, std::remove_cv_t<T>>, "atomic128 requires an unqualified type" );
+		static_assert(
+			std::is_trivially_copy_constructible_v<T> && std::is_trivially_move_constructible_v<T>
+				&& std::is_trivially_copy_assignable_v<T> && std::is_trivially_move_assignable_v<T>,
+			"atomic128 requires trivial copy and move construction and assignment"
+		);
 		static_assert( sizeof( T ) == 16, "atomic128 requires a 16 byte type" );
 		static_assert( alignof( T ) <= 16, "atomic128 requires an alignment of at most 16 bytes" );
 
@@ -176,7 +187,7 @@ namespace mclo
 		/// @brief Constructs the atomic holding @p desired.
 		/// @param desired The initial value.
 		constexpr atomic128( const T desired ) noexcept
-			: m_storage( std::bit_cast<detail::storage128>( desired ) )
+			: m_storage( to_storage( desired ) )
 		{
 		}
 
@@ -213,7 +224,7 @@ namespace mclo
 					&& order != std::memory_order_acq_rel,
 				"Invalid memory order for atomic store"
 			);
-			store_storage( std::bit_cast<detail::storage128>( desired ), order );
+			store_storage( to_storage( desired ), order );
 		}
 
 		/// @brief Atomically replaces the current value with @p desired and returns the previous value.
@@ -222,7 +233,7 @@ namespace mclo
 		/// @return The value held before the exchange.
 		T exchange( const T desired, const std::memory_order order = std::memory_order_seq_cst ) noexcept
 		{
-			return std::bit_cast<T>( exchange_storage( std::bit_cast<detail::storage128>( desired ), order ) );
+			return std::bit_cast<T>( exchange_storage( to_storage( desired ), order ) );
 		}
 
 		/// @brief Atomically compares the current value with @p expected and, if they are equal, replaces it with
@@ -241,10 +252,9 @@ namespace mclo
 				failure != std::memory_order_release && failure != std::memory_order_acq_rel,
 				"Invalid failure memory order for atomic compare exchange"
 			);
-			detail::storage128 expected_storage = std::bit_cast<detail::storage128>( expected );
-			const bool succeeded = compare_exchange_storage(
-				expected_storage, std::bit_cast<detail::storage128>( desired ), success, failure
-			);
+			detail::storage128 expected_storage = to_storage( expected );
+			const bool succeeded =
+				compare_exchange_storage( expected_storage, to_storage( desired ), success, failure );
 			if ( !succeeded )
 			{
 				expected = std::bit_cast<T>( expected_storage );
@@ -292,6 +302,23 @@ namespace mclo
 		}
 
 	private:
+		[[nodiscard]] static constexpr detail::storage128 to_storage( const T& value ) noexcept
+		{
+			if constexpr ( MCLO_DETAIL_HAS_CLEAR_PADDING && !std::has_unique_object_representations_v<T> )
+			{
+				if ( !std::is_constant_evaluated() )
+				{
+					T normalized = value;
+					detail::clear_padding( normalized );
+					// Even after clearing, source padding is not part of the value representation for bit_cast.
+					detail::storage128 storage;
+					std::memcpy( static_cast<void*>( &storage ), std::addressof( normalized ), sizeof( storage ) );
+					return storage;
+				}
+			}
+			return std::bit_cast<detail::storage128>( value );
+		}
+
 		[[nodiscard]] static constexpr std::memory_order fail_order( const std::memory_order order ) noexcept
 		{
 			switch ( order )
@@ -361,12 +388,13 @@ namespace mclo
 			( void )failure;
 			return detail::atomic128_compare_exchange_x64( &m_storage, desired, expected );
 #else
+			// Unlike C++17 and later, GCC's builtin requires success to be at least as strong as failure.
 			return __atomic_compare_exchange_n(
 				&m_storage,
 				&expected,
 				desired,
 				false,
-				detail::to_builtin_memory_order( success ),
+				detail::to_builtin_memory_order( detail::strongest_memory_order( success, failure ) ),
 				detail::to_builtin_memory_order( failure )
 			);
 #endif

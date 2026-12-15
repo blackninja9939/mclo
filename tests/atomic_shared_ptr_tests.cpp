@@ -14,6 +14,11 @@ namespace
 {
 	std::atomic<int> g_live_nodes{ 0 };
 
+	struct linked_node : mclo::atomic_shared_ptr_ref_counter<linked_node>
+	{
+		mclo::atomic_shared_ptr<linked_node> m_next;
+	};
+
 	struct node : mclo::atomic_shared_ptr_ref_counter<node>
 	{
 		explicit node( const int value ) noexcept
@@ -147,6 +152,19 @@ TEST_CASE( "atomic_shared_ptr compare_exchange fails and reloads expected", "[at
 		CHECK( loaded.get() == actual.get() );
 	}
 	CHECK( g_live_nodes.load() == 0 );
+}
+
+TEST_CASE( "expected owns the slot, weak CAS fails, reservation ends before owner destruction", "[atomic_shared_ptr]" )
+{
+	auto owner = mclo::make_intrusive<linked_node>();
+	const auto next = mclo::make_intrusive<linked_node>();
+	owner->m_next.store( next );
+
+	const bool exchanged = owner->m_next.compare_exchange_weak( owner, nullptr );
+
+	CHECK_FALSE( exchanged );
+	CHECK( owner == next );
+	CHECK( next->use_count() == 2 );
 }
 
 TEST_CASE( "atomic_shared_ptr repeated store of same node keeps accounting", "[atomic_shared_ptr]" )

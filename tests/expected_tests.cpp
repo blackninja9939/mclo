@@ -7,6 +7,82 @@
 #include <type_traits>
 #include <utility>
 
+#if !defined( __cpp_lib_expected ) || __cpp_lib_expected < 202211L
+namespace
+{
+	struct immovable
+	{
+		constexpr explicit immovable( const int value ) noexcept
+			: m_value( value )
+		{
+		}
+		immovable( const immovable& ) = delete;
+		immovable( immovable&& ) = delete;
+		int m_value;
+	};
+
+	struct copy_assign_only
+	{
+		copy_assign_only& operator=( const copy_assign_only& ) = default;
+		copy_assign_only& operator=( copy_assign_only&& ) = delete;
+		copy_assign_only( const copy_assign_only& ) = default;
+	};
+
+	struct copy_on_const_move
+	{
+		constexpr copy_on_const_move() = default;
+		constexpr copy_on_const_move( const copy_on_const_move& ) noexcept
+			: m_copied( true )
+		{
+		}
+		copy_on_const_move( copy_on_const_move&& ) = delete;
+		bool m_copied = false;
+	};
+
+	struct conversion
+	{
+		conversion( long ) noexcept
+		{
+		}
+		explicit conversion( int )
+		{
+			throw 42;
+		}
+	};
+
+	struct tag_value
+	{
+		explicit tag_value( mclo::unexpect_t )
+		{
+		}
+	};
+
+	struct no_equality
+	{
+	};
+
+	struct comparable_value
+	{
+		friend constexpr bool operator==( const comparable_value&, const mclo::unexpected<no_equality>& )
+		{
+			return true;
+		}
+	};
+
+	template <typename Lhs, typename Rhs>
+	concept has_equality = requires( const Lhs& lhs, const Rhs& rhs ) { lhs == rhs; };
+}
+
+static_assert( std::is_move_assignable_v<mclo::expected<copy_assign_only, int>> );
+static_assert( std::is_move_assignable_v<mclo::expected<void, copy_assign_only>> );
+static_assert( !std::is_constructible_v<mclo::expected<tag_value, immovable>, mclo::unexpect_t> );
+static_assert( !has_equality<mclo::expected<int, int>, no_equality> );
+static_assert( has_equality<mclo::unexpected<int>, mclo::unexpected<no_equality>> );
+static_assert( !noexcept( std::declval<mclo::expected<conversion, int>&>().value_or( 1 ) ) );
+static_assert( noexcept( std::declval<mclo::expected<int, conversion>&>().error_or( 1 ) ) );
+static_assert( noexcept( std::declval<mclo::expected<void, conversion>&&>().error_or( 1 ) ) );
+#endif
+
 static_assert( std::is_trivially_copyable_v<mclo::expected<int, int>> );
 static_assert( std::is_trivially_copyable_v<mclo::expected<void, int>> );
 static_assert( std::is_copy_assignable_v<mclo::unexpected<int>> );
@@ -105,6 +181,58 @@ TEST_CASE( "expected<void> with value, error_or, returns default error by value"
 
 	CHECK( ok.error_or( fallback ) == "none" );
 }
+
+#if !defined( __cpp_lib_expected ) || __cpp_lib_expected < 202211L
+TEST_CASE(
+	"expected with competing conversions, fallback observers, use the specified conversion", "[utility][expected]"
+)
+{
+	mclo::expected<conversion, int> err( mclo::unexpect, 1 );
+	mclo::expected<int, conversion> ok;
+	mclo::expected<void, conversion> done;
+
+	CHECK_THROWS_AS( ( void )err.value_or( 1 ), int );
+	CHECK_THROWS_AS( ( void )std::move( err ).value_or( 1 ), int );
+	CHECK_NOTHROW( ( void )ok.error_or( 1 ) );
+	CHECK_NOTHROW( ( void )std::move( done ).error_or( 1 ) );
+}
+
+TEST_CASE( "expected with const payload, move and observe, preserve const qualification", "[utility][expected]" )
+{
+	using result = mclo::expected<const copy_on_const_move, int>;
+	constexpr auto check = [] {
+		result source;
+		result dest( std::move( source ) );
+		const copy_on_const_move fallback;
+		return dest->m_copied && std::move( dest ).value_or( fallback ).m_copied
+			&& *source.transform( []( auto& value ) {
+				   return std::is_const_v<std::remove_reference_t<decltype( value )>>;
+			   } );
+	};
+	STATIC_CHECK( check() );
+}
+
+TEST_CASE( "expected with comparable value only, compare to unexpected, uses value comparison", "[utility][expected]" )
+{
+	constexpr mclo::expected<comparable_value, int> value;
+	constexpr mclo::unexpected<no_equality> other( std::in_place );
+	STATIC_CHECK( value == other );
+}
+
+TEST_CASE( "expected and expected<void>, transform to immovable result, construct directly", "[utility][expected]" )
+{
+	constexpr auto make = []( const int value ) { return immovable( value ); };
+	constexpr auto value = mclo::expected<int, int>( 1 ).transform( make );
+	constexpr auto from_void = mclo::expected<void, int>().transform( [] { return immovable( 2 ); } );
+	constexpr auto error = mclo::expected<int, int>( mclo::unexpect, 3 ).transform_error( make );
+	constexpr auto void_error = mclo::expected<void, int>( mclo::unexpect, 4 ).transform_error( make );
+
+	STATIC_CHECK( value->m_value == 1 );
+	STATIC_CHECK( from_void->m_value == 2 );
+	STATIC_CHECK( error.error().m_value == 3 );
+	STATIC_CHECK( void_error.error().m_value == 4 );
+}
+#endif
 
 TEST_CASE( "expected with value and expected with error, swap, exchanges states", "[utility][expected]" )
 {

@@ -102,6 +102,7 @@ namespace mclo
 			{
 				if ( newval.m_ptr == m_val.m_ptr )
 				{
+					m_val = newval;
 					return;
 				}
 				release();
@@ -246,7 +247,7 @@ namespace mclo
 			const std::memory_order failure
 		) noexcept
 		{
-			return compare_exchange_weak_impl( expected, desired, success, failure );
+			return compare_exchange_impl( expected, desired, success, failure, true );
 		}
 
 		/// @brief Atomically compares the held object with @p expected and, if they match, replaces it with @p desired.
@@ -262,7 +263,7 @@ namespace mclo
 			const std::memory_order order = std::memory_order_seq_cst
 		) noexcept
 		{
-			return compare_exchange_weak_impl( expected, desired, order, fail_order( order ) );
+			return compare_exchange_weak( expected, std::move( desired ), order, fail_order( order ) );
 		}
 
 		/// @brief Atomically compares the held object with @p expected and, if they match, replaces it with @p desired.
@@ -280,16 +281,7 @@ namespace mclo
 			const std::memory_order failure
 		) noexcept
 		{
-			const intrusive_ptr<T> local_expected = expected;
-			do
-			{
-				if ( compare_exchange_weak_impl( expected, desired, success, failure ) )
-				{
-					return true;
-				}
-			}
-			while ( expected == local_expected );
-			return false;
+			return compare_exchange_impl( expected, desired, success, failure, false );
 		}
 
 		/// @brief Atomically compares the held object with @p expected and, if they match, replaces it with @p desired.
@@ -343,53 +335,49 @@ namespace mclo
 			return order == std::memory_order_seq_cst ? std::memory_order_seq_cst : std::memory_order_acq_rel;
 		}
 
-		bool compare_exchange_weak_impl(
+		bool compare_exchange_impl(
 			intrusive_ptr<T>& expected,
 			intrusive_ptr<T>& desired,
 			const std::memory_order success,
-			const std::memory_order failure
+			const std::memory_order failure,
+			const bool weak
 		) noexcept
 		{
 			const std::memory_order slot_failure = at_least_acquire( failure );
-			local_access guard( m_slot, slot_failure );
-			if ( guard.get_ptr() != expected.get() )
+			intrusive_ptr<T> actual;
 			{
-				expected = guard.get_shared_ptr();
-				return false;
-			}
-
-			counted_ptr oldval = guard.m_val;
-			if ( oldval.m_ptr == desired.get() )
-			{
-				// Perform a CAS against the slot with the same value so we still honour the requested success
-				// memory order and verify the slot has not changed, without disturbing the refcount or access count.
-				// Ensure success is at least as strong as slot_failure (acquire) for GCC/Clang builtin rules.
-				const std::memory_order slot_success = ( slot_failure == std::memory_order_seq_cst )
-					? std::memory_order_seq_cst
-					: at_least_acquire( success );
-				if ( m_slot.compare_exchange_weak( oldval, oldval, slot_success, slot_failure ) )
+				local_access guard( m_slot, slot_failure );
+				while ( guard.get_ptr() == expected.get() )
 				{
-					return true;
+					counted_ptr oldval = guard.m_val;
+					const bool same = oldval.m_ptr == desired.get();
+					const counted_ptr newval = same ? oldval : counted_ptr{ desired.get(), 0 };
+					const auto slot_success = same ? at_least_acquire( success ) : at_least_acq_rel( success );
+					if ( m_slot.compare_exchange_weak( oldval, newval, slot_success, slot_failure ) )
+					{
+						if ( !same )
+						{
+							( void )desired.detach();
+							if ( oldval.m_ptr )
+							{
+								atomic_shared_ptr_ref_counter_add_external( oldval.m_ptr, oldval.m_access_count );
+								intrusive_ptr_release_ref( oldval.m_ptr );
+							}
+						}
+						return true;
+					}
+
+					guard.refresh( oldval, slot_failure );
+					if ( weak )
+					{
+						break;
+					}
 				}
-				guard.refresh( oldval, slot_failure );
-				expected = guard.get_shared_ptr();
-				return false;
+				actual = guard.get_shared_ptr();
 			}
 
-			const counted_ptr newval{ desired.get(), 0 };
-			if ( m_slot.compare_exchange_weak( oldval, newval, at_least_acq_rel( success ), slot_failure ) )
-			{
-				( void )desired.detach();
-				if ( oldval.m_ptr )
-				{
-					atomic_shared_ptr_ref_counter_add_external( oldval.m_ptr, oldval.m_access_count );
-					intrusive_ptr_release_ref( oldval.m_ptr );
-				}
-				return true;
-			}
-
-			guard.refresh( oldval, slot_failure );
-			expected = guard.get_shared_ptr();
+			// Releasing expected can destroy the object containing this slot. Finish the reservation first.
+			expected = std::move( actual );
 			return false;
 		}
 

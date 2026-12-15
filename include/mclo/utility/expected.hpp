@@ -48,6 +48,13 @@ namespace mclo
 
 	namespace detail
 	{
+		struct expected_invoke_value_t
+		{
+		};
+		struct expected_invoke_error_t
+		{
+		};
+
 		template <typename T>
 		constexpr bool is_unexpected_specialization = mclo::is_specialization_of_v<T, unexpected>;
 
@@ -79,7 +86,9 @@ namespace mclo
 		concept move_assignable_expected_void = std::is_move_assignable_v<E> && std::is_move_constructible_v<E>;
 
 		template <typename NewType, typename OldType, typename... Args>
-		constexpr void reinit_expected( NewType& new_val, OldType& old_val, Args&&... args )
+		constexpr void reinit_expected(
+			std::remove_cv_t<NewType>& new_val, std::remove_cv_t<OldType>& old_val, Args&&... args
+		)
 		{
 			if constexpr ( std::is_nothrow_constructible_v<NewType, Args...> )
 			{
@@ -94,7 +103,7 @@ namespace mclo
 			}
 			else
 			{
-				OldType temp( std::move( old_val ) );
+				OldType temp( static_cast<OldType&&>( old_val ) );
 				std::destroy_at( std::addressof( old_val ) );
 				try
 				{
@@ -268,14 +277,13 @@ namespace mclo
 	unexpected( E ) -> unexpected<E>;
 
 	template <typename E1, typename E2>
-		requires requires( const E1& lhs, const E2& rhs ) {
-			{ lhs == rhs } -> std::convertible_to<bool>;
-		}
-	[[nodiscard]] constexpr bool operator==( const unexpected<E1>& lhs, const unexpected<E2>& rhs ) noexcept(
-		noexcept( static_cast<bool>( lhs.error() == rhs.error() ) )
-	)
+	[[nodiscard]] constexpr bool operator==( const unexpected<E1>& lhs, const unexpected<E2>& rhs ) noexcept( requires {
+		{ lhs.error() == rhs.error() } noexcept;
+		requires std::is_nothrow_convertible_v<decltype( lhs.error() == rhs.error() ), bool>;
+	} )
 	{
-		return static_cast<bool>( lhs.error() == rhs.error() );
+		static_assert( std::is_convertible_v<decltype( lhs.error() == rhs.error() ), bool> );
+		return lhs.error() == rhs.error();
 	}
 
 	/// @brief A type that holds either an expected value of type @p T or an unexpected error of type @p E.
@@ -301,6 +309,12 @@ namespace mclo
 			"E must be a valid unexpected error type"
 		);
 
+		// A defaulted union operation uses the unqualified storage type, not the public value type.
+		static constexpr bool trivial_copy = std::is_trivially_copy_constructible_v<T>
+			&& std::is_trivially_copy_constructible_v<std::remove_cv_t<T>> && std::is_trivially_copy_constructible_v<E>;
+		static constexpr bool trivial_move = std::is_trivially_move_constructible_v<T>
+			&& std::is_trivially_move_constructible_v<std::remove_cv_t<T>> && std::is_trivially_move_constructible_v<E>;
+
 	public:
 		using value_type = T;
 		using error_type = E;
@@ -318,21 +332,18 @@ namespace mclo
 		}
 
 		constexpr expected( const expected& other )
-			requires( std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> )
+			requires trivial_copy
 		= default;
 
 		constexpr expected(
 			const expected& other
 		) noexcept( std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_copy_constructible_v<E> )
-			requires(
-				std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E>
-				&& !( std::is_trivially_copy_constructible_v<T> && std::is_trivially_copy_constructible_v<E> )
-			)
+			requires( std::is_copy_constructible_v<T> && std::is_copy_constructible_v<E> && !trivial_copy )
 			: m_has_value( other.m_has_value )
 		{
 			if ( m_has_value )
 			{
-				std::construct_at( std::addressof( m_value ), other.m_value );
+				std::construct_at( std::addressof( m_value ), *other );
 			}
 			else
 			{
@@ -341,21 +352,18 @@ namespace mclo
 		}
 
 		constexpr expected( expected&& other )
-			requires( std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E> )
+			requires trivial_move
 		= default;
 
 		constexpr expected(
 			expected&& other
 		) noexcept( std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_constructible_v<E> )
-			requires(
-				std::is_move_constructible_v<T> && std::is_move_constructible_v<E>
-				&& !( std::is_trivially_move_constructible_v<T> && std::is_trivially_move_constructible_v<E> )
-			)
+			requires( std::is_move_constructible_v<T> && std::is_move_constructible_v<E> && !trivial_move )
 			: m_has_value( other.m_has_value )
 		{
 			if ( m_has_value )
 			{
-				std::construct_at( std::addressof( m_value ), std::move( other.m_value ) );
+				std::construct_at( std::addressof( m_value ), *std::move( other ) );
 			}
 			else
 			{
@@ -405,6 +413,7 @@ namespace mclo
 
 		template <typename U = std::remove_cv_t<T>>
 			requires( !std::is_same_v<std::remove_cvref_t<U>, std::in_place_t>
+					  && !std::is_same_v<std::remove_cvref_t<U>, unexpect_t>
 					  && !std::is_same_v<expected, std::remove_cvref_t<U>>
 					  && !detail::is_unexpected_specialization<std::remove_cvref_t<U>> && std::is_constructible_v<T, U>
 					  && ( !std::is_same_v<std::remove_cv_t<T>, bool>
@@ -507,16 +516,16 @@ namespace mclo
 		{
 			if ( m_has_value && other.m_has_value )
 			{
-				m_value = other.m_value;
+				**this = *other;
 			}
 			else if ( m_has_value )
 			{
-				detail::reinit_expected( m_error, m_value, other.m_error );
+				detail::reinit_expected<E, T>( m_error, m_value, other.m_error );
 				m_has_value = false;
 			}
 			else if ( other.m_has_value )
 			{
-				detail::reinit_expected( m_value, m_error, other.m_value );
+				detail::reinit_expected<T, E>( m_value, m_error, *other );
 				m_has_value = true;
 			}
 			else
@@ -525,8 +534,6 @@ namespace mclo
 			}
 			return *this;
 		}
-
-		expected& operator=( expected&& ) = delete;
 
 		constexpr expected& operator=( expected&& )
 			requires( detail::move_assignable_expected<T, E> && detail::trivially_move_assignable_expected<T>
@@ -541,16 +548,16 @@ namespace mclo
 		{
 			if ( m_has_value && other.m_has_value )
 			{
-				m_value = std::move( other.m_value );
+				**this = *std::move( other );
 			}
 			else if ( m_has_value )
 			{
-				detail::reinit_expected( m_error, m_value, std::move( other.m_error ) );
+				detail::reinit_expected<E, T>( m_error, m_value, std::move( other.m_error ) );
 				m_has_value = false;
 			}
 			else if ( other.m_has_value )
 			{
-				detail::reinit_expected( m_value, m_error, std::move( other.m_value ) );
+				detail::reinit_expected<T, E>( m_value, m_error, *std::move( other ) );
 				m_has_value = true;
 			}
 			else
@@ -574,11 +581,11 @@ namespace mclo
 		{
 			if ( m_has_value )
 			{
-				m_value = std::forward<U>( v );
+				**this = std::forward<U>( v );
 			}
 			else
 			{
-				detail::reinit_expected( m_value, m_error, std::forward<U>( v ) );
+				detail::reinit_expected<T, E>( m_value, m_error, std::forward<U>( v ) );
 				m_has_value = true;
 			}
 			return *this;
@@ -596,7 +603,7 @@ namespace mclo
 		{
 			if ( m_has_value )
 			{
-				detail::reinit_expected( m_error, m_value, e.error() );
+				detail::reinit_expected<E, T>( m_error, m_value, e.error() );
 				m_has_value = false;
 			}
 			else
@@ -618,7 +625,7 @@ namespace mclo
 		{
 			if ( m_has_value )
 			{
-				detail::reinit_expected( m_error, m_value, std::move( e ).error() );
+				detail::reinit_expected<E, T>( m_error, m_value, std::move( e ).error() );
 				m_has_value = false;
 			}
 			else
@@ -736,47 +743,33 @@ namespace mclo
 		}
 
 		template <typename U = std::remove_cv_t<T>>
-		[[nodiscard]] constexpr T value_or(
-			U&& default_value
-		) const& noexcept( std::is_nothrow_copy_constructible_v<T> && std::is_nothrow_convertible_v<U, T> )
+		[[nodiscard]] constexpr T value_or( U&& default_value ) const& noexcept(
+			noexcept( has_value() ? **this : static_cast<T>( std::forward<U>( default_value ) ) )
+		)
 		{
 			static_assert(
 				std::is_copy_constructible_v<T> && std::is_convertible_v<U, T>,
 				"Value type must be copy constructible and constructible from the default value type"
 			);
-			if ( has_value() )
-			{
-				return m_value;
-			}
-			else
-			{
-				return static_cast<T>( std::forward<U>( default_value ) );
-			}
+			return has_value() ? **this : static_cast<T>( std::forward<U>( default_value ) );
 		}
 
 		template <typename U = std::remove_cv_t<T>>
-		[[nodiscard]] constexpr T value_or(
-			U&& default_value
-		) && noexcept( std::is_nothrow_move_constructible_v<T> && std::is_nothrow_convertible_v<U, T> )
+		[[nodiscard]] constexpr T value_or( U&& default_value ) && noexcept(
+			noexcept( has_value() ? *std::move( *this ) : static_cast<T>( std::forward<U>( default_value ) ) )
+		)
 		{
 			static_assert(
 				std::is_move_constructible_v<T> && std::is_convertible_v<U, T>,
 				"Value type must be move constructible and constructible from the default value type"
 			);
-			if ( has_value() )
-			{
-				return std::move( m_value );
-			}
-			else
-			{
-				return static_cast<T>( std::forward<U>( default_value ) );
-			}
+			return has_value() ? *std::move( *this ) : static_cast<T>( std::forward<U>( default_value ) );
 		}
 
 		template <typename G = E>
 		[[nodiscard]] constexpr E error_or(
 			G&& default_value
-		) const& noexcept( std::is_nothrow_copy_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
+		) const& noexcept( std::is_nothrow_convertible_v<const E&, E> && std::is_nothrow_convertible_v<G, E> )
 		{
 			static_assert(
 				std::is_copy_constructible_v<E> && std::is_convertible_v<G, E>,
@@ -784,7 +777,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return static_cast<E>( std::forward<G>( default_value ) );
+				return std::forward<G>( default_value );
 			}
 			else
 			{
@@ -795,7 +788,7 @@ namespace mclo
 		template <typename G = E>
 		[[nodiscard]] constexpr E error_or(
 			G&& default_value
-		) && noexcept( std::is_nothrow_move_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
+		) && noexcept( std::is_nothrow_convertible_v<E&&, E> && std::is_nothrow_convertible_v<G, E> )
 		{
 			static_assert(
 				std::is_move_constructible_v<E> && std::is_convertible_v<G, E>,
@@ -803,7 +796,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return static_cast<E>( std::forward<G>( default_value ) );
+				return std::forward<G>( default_value );
 			}
 			else
 			{
@@ -934,13 +927,6 @@ namespace mclo
 			return !lhs.has_value() && static_cast<bool>( lhs.error() == unex.error() );
 		}
 
-		template <typename T2>
-			requires( !detail::is_expected_specialization<T2> && !detail::is_unexpected_specialization<T2> )
-		[[nodiscard]] friend constexpr bool operator==( const expected& lhs, const T2& val )
-		{
-			return lhs.has_value() && static_cast<bool>( *lhs == val );
-		}
-
 		// Modifiers
 		constexpr void swap( expected& other ) noexcept(
 			std::is_nothrow_move_constructible_v<T> && std::is_nothrow_swappable_v<T>
@@ -955,7 +941,7 @@ namespace mclo
 			if ( m_has_value && other.m_has_value )
 			{
 				using std::swap;
-				swap( m_value, other.m_value );
+				swap( **this, *other );
 			}
 			else if ( !m_has_value && !other.m_has_value )
 			{
@@ -1023,6 +1009,24 @@ namespace mclo
 		}
 
 	private:
+		template <typename, typename>
+		friend class expected;
+
+		// Initialize directly from the invocation prvalue so even immovable results are supported.
+		template <typename F, typename... Args>
+		constexpr expected( detail::expected_invoke_value_t, F&& f, Args&&... args )
+			: m_value( std::invoke( std::forward<F>( f ), std::forward<Args>( args )... ) )
+			, m_has_value( true )
+		{
+		}
+
+		template <typename F, typename Arg>
+		constexpr expected( detail::expected_invoke_error_t, F&& f, Arg&& arg )
+			: m_error( std::invoke( std::forward<F>( f ), std::forward<Arg>( arg ) ) )
+			, m_has_value( false )
+		{
+		}
+
 		[[noreturn]] void throw_bad_expected_const() const
 		{
 			static_assert(
@@ -1034,8 +1038,8 @@ namespace mclo
 		[[noreturn]] void throw_bad_expected_move()
 		{
 			static_assert(
-				std::is_copy_constructible_v<E> || std::is_constructible_v<E, decltype( std::move( m_error ) )>,
-				"Error type must be copy constructible or move constructible to throw bad_expected_access"
+				std::is_copy_constructible_v<E> && std::is_move_constructible_v<E>,
+				"Error type must be copy and move constructible to throw bad_expected_access"
 			);
 			throw bad_expected_access<std::decay_t<E>>( std::move( m_error ) );
 		}
@@ -1043,8 +1047,8 @@ namespace mclo
 		[[noreturn]] void throw_bad_expected_const_move() const
 		{
 			static_assert(
-				std::is_constructible_v<E, decltype( std::move( m_error ) )>,
-				"Error type must be constructible from const E&& to throw bad_expected_access"
+				std::is_copy_constructible_v<E> && std::is_constructible_v<E, const E&&>,
+				"Error type must be copy constructible and constructible from const E&& to throw bad_expected_access"
 			);
 			throw bad_expected_access<std::decay_t<E>>( std::move( m_error ) );
 		}
@@ -1074,7 +1078,7 @@ namespace mclo
 				std::destroy_at( std::addressof( other.m_error ) );
 				try
 				{
-					std::construct_at( std::addressof( other.m_value ), std::move( m_value ) );
+					std::construct_at( std::addressof( other.m_value ), *std::move( *this ) );
 					std::destroy_at( std::addressof( m_value ) );
 					std::construct_at( std::addressof( m_error ), std::move( temp ) );
 				}
@@ -1086,17 +1090,17 @@ namespace mclo
 			}
 			else
 			{
-				std::remove_cv_t<T> temp( std::move( m_value ) );
+				std::remove_cv_t<T> temp( *std::move( *this ) );
 				std::destroy_at( std::addressof( m_value ) );
 				try
 				{
 					std::construct_at( std::addressof( m_error ), std::move( other.m_error ) );
 					std::destroy_at( std::addressof( other.m_error ) );
-					std::construct_at( std::addressof( other.m_value ), std::move( temp ) );
+					std::construct_at( std::addressof( other.m_value ), static_cast<T&&>( temp ) );
 				}
 				catch ( ... )
 				{
-					std::construct_at( std::addressof( m_value ), std::move( temp ) );
+					std::construct_at( std::addressof( m_value ), static_cast<T&&>( temp ) );
 					throw;
 				}
 			}
@@ -1107,7 +1111,7 @@ namespace mclo
 		template <typename Self, typename F>
 		static constexpr auto and_then_impl( Self&& self, F&& f )
 		{
-			using U = std::remove_cvref_t<std::invoke_result_t<F, decltype( ( std::forward<Self>( self ).m_value ) )>>;
+			using U = std::remove_cvref_t<std::invoke_result_t<F, decltype( *std::forward<Self>( self ) )>>;
 			static_assert(
 				detail::is_expected_specialization<U>,
 				"The function passed to and_then must return a specialization of expected"
@@ -1118,7 +1122,7 @@ namespace mclo
 			);
 			if ( self.has_value() )
 			{
-				return std::invoke( std::forward<F>( f ), std::forward<Self>( self ).m_value );
+				return std::invoke( std::forward<F>( f ), *std::forward<Self>( self ) );
 			}
 			else
 			{
@@ -1140,7 +1144,7 @@ namespace mclo
 			);
 			if ( self.has_value() )
 			{
-				return G( std::in_place, std::forward<Self>( self ).m_value );
+				return G( std::in_place, *std::forward<Self>( self ) );
 			}
 			else
 			{
@@ -1151,19 +1155,19 @@ namespace mclo
 		template <typename Self, typename F>
 		static constexpr auto transform_impl( Self&& self, F&& f )
 		{
-			using U = std::remove_cv_t<std::invoke_result_t<F, decltype( ( std::forward<Self>( self ).m_value ) )>>;
+			using U = std::remove_cv_t<std::invoke_result_t<F, decltype( *std::forward<Self>( self ) )>>;
 			using result_type = expected<U, E>;
 			if ( self.has_value() )
 			{
 				if constexpr ( std::is_void_v<U> )
 				{
-					std::invoke( std::forward<F>( f ), std::forward<Self>( self ).m_value );
+					std::invoke( std::forward<F>( f ), *std::forward<Self>( self ) );
 					return result_type();
 				}
 				else
 				{
 					return result_type(
-						std::in_place, std::invoke( std::forward<F>( f ), std::forward<Self>( self ).m_value )
+						detail::expected_invoke_value_t{}, std::forward<F>( f ), *std::forward<Self>( self )
 					);
 				}
 			}
@@ -1180,11 +1184,13 @@ namespace mclo
 			using result_type = expected<T, G>;
 			if ( self.has_value() )
 			{
-				return result_type( std::in_place, std::forward<Self>( self ).m_value );
+				return result_type( std::in_place, *std::forward<Self>( self ) );
 			}
 			else
 			{
-				return result_type( unexpect, std::invoke( std::forward<F>( f ), std::forward<Self>( self ).m_error ) );
+				return result_type(
+					detail::expected_invoke_error_t{}, std::forward<F>( f ), std::forward<Self>( self ).m_error
+				);
 			}
 		}
 
@@ -1372,8 +1378,6 @@ namespace mclo
 			return *this;
 		}
 
-		expected& operator=( expected&& ) = delete;
-
 		constexpr expected& operator=( expected&& )
 			requires( detail::move_assignable_expected_void<E> && detail::trivially_move_assignable_expected<E> )
 		= default;
@@ -1500,7 +1504,7 @@ namespace mclo
 		template <typename G = E>
 		[[nodiscard]] constexpr E error_or(
 			G&& default_value
-		) const& noexcept( std::is_nothrow_copy_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
+		) const& noexcept( std::is_nothrow_convertible_v<const E&, E> && std::is_nothrow_convertible_v<G, E> )
 		{
 			static_assert(
 				std::is_copy_constructible_v<E> && std::is_convertible_v<G, E>,
@@ -1508,7 +1512,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return static_cast<E>( std::forward<G>( default_value ) );
+				return std::forward<G>( default_value );
 			}
 			else
 			{
@@ -1519,7 +1523,7 @@ namespace mclo
 		template <typename G = E>
 		[[nodiscard]] constexpr E error_or(
 			G&& default_value
-		) && noexcept( std::is_nothrow_move_constructible_v<E> && std::is_nothrow_convertible_v<G, E> )
+		) && noexcept( std::is_nothrow_convertible_v<E&&, E> && std::is_nothrow_convertible_v<G, E> )
 		{
 			static_assert(
 				std::is_move_constructible_v<E> && std::is_convertible_v<G, E>,
@@ -1527,7 +1531,7 @@ namespace mclo
 			);
 			if ( has_value() )
 			{
-				return static_cast<E>( std::forward<G>( default_value ) );
+				return std::forward<G>( default_value );
 			}
 			else
 			{
@@ -1699,6 +1703,16 @@ namespace mclo
 		}
 
 	private:
+		template <typename, typename>
+		friend class expected;
+
+		template <typename F, typename Arg>
+		constexpr expected( detail::expected_invoke_error_t, F&& f, Arg&& arg )
+			: m_error( std::invoke( std::forward<F>( f ), std::forward<Arg>( arg ) ) )
+			, m_has_value( false )
+		{
+		}
+
 		[[noreturn]] void throw_bad_expected_const() const
 		{
 			static_assert(
@@ -1710,7 +1724,8 @@ namespace mclo
 		[[noreturn]] void throw_bad_expected_move()
 		{
 			static_assert(
-				std::is_move_constructible_v<E>, "Error type must be move constructible to throw bad_expected_access"
+				std::is_copy_constructible_v<E> && std::is_move_constructible_v<E>,
+				"Error type must be copy and move constructible to throw bad_expected_access"
 			);
 			throw bad_expected_access<std::decay_t<E>>( std::move( m_error ) );
 		}
@@ -1782,7 +1797,7 @@ namespace mclo
 				}
 				else
 				{
-					return result_type( std::in_place, std::invoke( std::forward<F>( f ) ) );
+					return result_type( detail::expected_invoke_value_t{}, std::forward<F>( f ) );
 				}
 			}
 			else
@@ -1802,7 +1817,9 @@ namespace mclo
 			}
 			else
 			{
-				return result_type( unexpect, std::invoke( std::forward<F>( f ), std::forward<Self>( self ).m_error ) );
+				return result_type(
+					detail::expected_invoke_error_t{}, std::forward<F>( f ), std::forward<Self>( self ).m_error
+				);
 			}
 		}
 
@@ -1814,6 +1831,17 @@ namespace mclo
 
 		bool m_has_value = false;
 	};
+
+	// Deduce the expected operand too, so checking value == other cannot recursively convert value to expected.
+	template <typename T, typename E, typename T2>
+		requires( !std::is_void_v<T> && !detail::is_expected_specialization<T2>
+				  && requires( const T& value, const T2& other ) {
+						 { value == other } -> std::convertible_to<bool>;
+					 } )
+	[[nodiscard]] constexpr bool operator==( const expected<T, E>& lhs, const T2& val )
+	{
+		return lhs.has_value() && static_cast<bool>( *lhs == val );
+	}
 
 	template <typename T1, typename E1, typename T2, typename E2>
 		requires(
