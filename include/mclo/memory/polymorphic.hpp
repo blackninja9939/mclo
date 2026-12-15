@@ -15,13 +15,13 @@ namespace mclo
 
 #include "mclo/concepts/specialization_of.hpp"
 #include "mclo/debug/assert.hpp"
+#include "mclo/memory/detail/allocator_traits.hpp"
 #include "mclo/platform/attributes.hpp"
 #include "mclo/utility/detail/nontrivial_dummy_type.hpp"
 
 #include <concepts>
 #include <cstddef>
 #include <initializer_list>
-#include <scoped_allocator>
 #include <type_traits>
 #include <utility>
 
@@ -110,33 +110,11 @@ namespace mclo
 				return polymorphic::create<U>( allocator, m_storage.m_object );
 			}
 
-			template <typename A>
-			static constexpr bool uses_allocator_move =
-				std::uses_allocator_v<U, A> ? std::is_constructible_v<U, std::allocator_arg_t, const A&, U&&>
-					|| std::is_constructible_v<U, U&&, const A&>
-											: std::is_move_constructible_v<U>;
-
-			static constexpr bool can_move = [] {
-				// The standard allocator adapters have unconstrained construct functions.
-				if constexpr ( mclo::specialization_of<Allocator, std::pmr::polymorphic_allocator> )
-				{
-					return uses_allocator_move<Allocator>;
-				}
-				else if constexpr ( mclo::specialization_of<Allocator, std::scoped_allocator_adaptor> )
-				{
-					return uses_allocator_move<typename Allocator::inner_allocator_type>;
-				}
-				else
-				{
-					return std::is_move_constructible_v<U> || requires( Allocator& alloc, U* ptr, U&& value ) {
-						alloc.construct( ptr, std::move( value ) );
-					};
-				}
-			}();
-
 			constexpr control_block_pointer move( Allocator& allocator ) override
 			{
-				if constexpr ( !alloc_traits::is_always_equal::value && can_move )
+				if constexpr (
+					!alloc_traits::is_always_equal::value && detail::allocator_can_construct<Allocator, U, U&&>
+				)
 				{
 					return polymorphic::create<U>( allocator, std::move( m_storage.m_object ) );
 				}

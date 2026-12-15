@@ -469,8 +469,7 @@ namespace mclo
 			void uninitialized_copy_values( const_pointer source, const size_type count, pointer destination )
 			{
 				if constexpr (
-					detail::allocator_has_default_construct<allocator_type, value_type, const value_type&>
-					&& detail::allocator_has_default_destroy<allocator_type, value_type>
+					detail::allocator_can_use_uninitialized_algorithms<allocator_type, value_type, const value_type&>
 				)
 				{
 					std::uninitialized_copy_n( source, count, destination );
@@ -502,8 +501,7 @@ namespace mclo
 			void uninitialized_move_values( pointer source, const size_type count, pointer destination )
 			{
 				if constexpr (
-					detail::allocator_has_default_construct<allocator_type, value_type, value_type&&>
-					&& detail::allocator_has_default_destroy<allocator_type, value_type>
+					detail::allocator_can_use_uninitialized_algorithms<allocator_type, value_type, value_type&&>
 				)
 				{
 					std::uninitialized_move_n( source, count, destination );
