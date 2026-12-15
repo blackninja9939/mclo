@@ -1,13 +1,15 @@
 #pragma once
 
+#include "mclo/memory/allocate_unique.hpp"
+#include "mclo/memory/detail/clear_padding.hpp"
 #include "mclo/platform/attributes.hpp"
 #include "mclo/platform/warnings.hpp"
 #include "mclo/threading/atomic_intrusive_forward_list.hpp"
 #include "mclo/threading/thread_local_key.hpp"
 
-#include <atomic>
+#include <algorithm>
+#include <bit>
 #include <cstddef>
-#include <cstdint>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -32,26 +34,36 @@ namespace mclo
 	/// you are certain that no other thread is still writing to its own object, since iteration reads each thread's
 	/// value without locking. Additionally, threads that have not yet accessed the object will not be visible, so newly
 	/// joining threads may be missed entirely.
+	/// @warning Construction and destruction of per-thread objects must not re-enter the same container.
 	template <typename T, typename Allocator = std::allocator<T>>
 	class instanced_thread_local
 	{
 		// Aligned to cache line to avoid false sharing of the actual object in case two threads allocated on same
 		// cache line
+		static constexpr std::size_t required_alignment =
+			std::max( std::hardware_destructive_interference_size, alignof( T ) );
 		MCLO_DISABLE_WARNINGS( MCLO_WARNING_ALIGNMENT_PADDING )
-		struct alignas( std::hardware_destructive_interference_size ) thread_data : intrusive_forward_list_hook<>
+		struct alignas( required_alignment ) thread_data : intrusive_forward_list_hook<>
 		{
+			using allocator_type = Allocator;
+
 			template <typename... Ts>
-			thread_data( Ts&&... args ) noexcept( std::is_nothrow_constructible_v<T, Ts...> )
+			thread_data( std::in_place_t, Ts&&... args ) noexcept( std::is_nothrow_constructible_v<T, Ts...> )
 				: m_object( std::forward<Ts>( args )... )
 			{
 			}
 
-			T m_object{};
+			template <typename... Ts>
+			thread_data( std::allocator_arg_t, const allocator_type& allocator, std::in_place_t, Ts&&... args )
+				: m_object( std::make_obj_using_allocator<T>( allocator, std::forward<Ts>( args )... ) )
+			{
+			}
+
+			T m_object;
 		};
 		MCLO_RESTORE_WARNINGS
 
 		using thread_data_list = atomic_intrusive_forward_list<thread_data>;
-		using thread_data_allocator = typename std::allocator_traits<Allocator>::template rebind_alloc<thread_data>;
 
 		template <bool IsConst>
 		class iterator_impl
@@ -127,11 +139,14 @@ namespace mclo
 
 		static_assert( std::is_default_constructible_v<value_type>, "T must be default constructible" );
 
-		instanced_thread_local() noexcept( std::is_nothrow_default_constructible_v<allocator_type> ) = default;
+		/// @brief Constructs the container with a default-constructed allocator.
+		/// @throws std::bad_alloc If no thread-local storage slots are available.
+		instanced_thread_local() = default;
 
 		/// @brief Constructs the container using the given allocator.
 		/// @param allocator The allocator used to allocate per-thread objects.
-		explicit instanced_thread_local( const allocator_type& allocator ) noexcept
+		/// @throws std::bad_alloc If no thread-local storage slots are available.
+		explicit instanced_thread_local( const allocator_type& allocator )
 			: m_allocator( allocator )
 		{
 		}
@@ -143,11 +158,7 @@ namespace mclo
 
 		~instanced_thread_local()
 		{
-			thread_data_allocator alloc( m_allocator );
-			m_list.consume( [ &alloc ]( thread_data* ptr ) noexcept {
-				std::allocator_traits<thread_data_allocator>::destroy( alloc, ptr );
-				alloc.deallocate( ptr, 1 );
-			} );
+			m_list.consume( [ this ]( thread_data* ptr ) noexcept { mclo::allocator_delete( m_allocator, ptr ); } );
 		}
 
 		/// @brief Retrieves the calling thread's object, lazily creating it on first access.
@@ -162,17 +173,13 @@ namespace mclo
 			thread_data* data = static_cast<thread_data*>( m_key.get() );
 			if ( !data )
 			{
-				data = create_thread_data( std::forward<Ts>( construct_args )... );
-				try
-				{
-					m_key.set( data );
-				}
-				catch ( ... )
-				{
-					destroy_thread_data( data );
-					throw;
-				}
+				auto node = mclo::allocate_unique<thread_data>(
+					m_allocator, std::in_place, std::forward<Ts>( construct_args )...
+				);
+				data = std::to_address( node.get() );
+				m_key.set( data );
 				m_list.push_front( *data );
+				( void )node.release();
 			}
 			return data->m_object;
 		}
@@ -237,30 +244,6 @@ namespace mclo
 		}
 
 	private:
-		template <typename... Ts>
-		[[nodiscard]] thread_data* create_thread_data( Ts&&... args )
-		{
-			thread_data_allocator alloc( m_allocator );
-			thread_data* data = alloc.allocate( 1 );
-			try
-			{
-				std::allocator_traits<thread_data_allocator>::construct( alloc, data, std::forward<Ts>( args )... );
-			}
-			catch ( ... )
-			{
-				alloc.deallocate( data, 1 );
-				throw;
-			}
-			return data;
-		}
-
-		void destroy_thread_data( thread_data* const data ) noexcept
-		{
-			thread_data_allocator alloc( m_allocator );
-			std::allocator_traits<thread_data_allocator>::destroy( alloc, data );
-			alloc.deallocate( data, 1 );
-		}
-
 		thread_data_list m_list;
 		thread_local_key m_key;
 		MCLO_NO_UNIQUE_ADDRESS allocator_type m_allocator;
@@ -270,7 +253,7 @@ namespace mclo
 	/// @details Stores the value directly inside a single thread-local storage slot rather than allocating a separate
 	/// per-thread object, making it cheaper than @c instanced_thread_local but limited to values that fit within a
 	/// pointer. Unlike @c instanced_thread_local it does not track or allow iteration over the values stored by other
-	/// threads. Each thread sees its own independent value, zero-initialised until first set.
+	/// threads. Each thread starts with all bits zero, which need not represent a zero-initialised @p T.
 	/// @tparam T The stored value type. Must be trivially copyable, trivially destructible, and no larger than a
 	/// pointer.
 	/// @see instanced_thread_local
@@ -285,21 +268,25 @@ namespace mclo
 		using value_type = T;
 
 		/// @brief Retrieves the calling thread's value.
-		/// @return The value previously stored by this thread, or a zero-initialised value if none has been set.
+		/// @return The value previously stored by this thread, or the value represented by all-zero bits if unset.
+		/// @pre If all-zero bits do not represent a valid @c T, this thread must call @c set() first.
 		[[nodiscard]] T get() const noexcept
 		{
 			void* const raw = m_key.get();
-			T value{};
-			std::memcpy( &value, &raw, sizeof( T ) );
-			return value;
+			std::byte bytes[ sizeof( T ) ];
+			std::memcpy( bytes, std::addressof( raw ), sizeof( T ) );
+			return std::bit_cast<T>( bytes );
 		}
 
 		/// @brief Sets the value stored for the calling thread.
 		/// @param value The value to store for the current thread.
-		void set( const T value )
+		/// @pre All value bits must be initialised. On compilers without padding-clearing support, padding bytes
+		/// must also be determinate.
+		void set( std::remove_cv_t<T> value )
 		{
+			detail::clear_padding( value );
 			void* raw = nullptr;
-			std::memcpy( &raw, &value, sizeof( T ) );
+			std::memcpy( std::addressof( raw ), std::addressof( value ), sizeof( T ) );
 			m_key.set( raw );
 		}
 

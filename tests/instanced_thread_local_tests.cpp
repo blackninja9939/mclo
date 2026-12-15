@@ -1,20 +1,44 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
 
+#include "fancy_pointer.hpp"
+
 #include "mclo/threading/instanced_thread_local.hpp"
 
+#include <array>
+#include <cstdint>
 #include <iterator>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 
 static_assert( std::forward_iterator<mclo::instanced_thread_local<int>::iterator> );
 static_assert( std::forward_iterator<mclo::instanced_thread_local<int>::const_iterator> );
+static_assert( !std::is_nothrow_default_constructible_v<mclo::instanced_thread_local<int>> );
+static_assert( !std::is_nothrow_constructible_v<mclo::instanced_thread_local<int>, const std::allocator<int>&> );
 
 using namespace Catch::Matchers;
 
 namespace
 {
+	struct alignas( 256 ) over_aligned
+	{
+		std::array<int, 256 / sizeof( int )> values{};
+	};
+
+	struct small_value
+	{
+		explicit small_value( int value ) noexcept
+			: n( value )
+		{
+		}
+
+		void operator&() const = delete;
+
+		int n;
+	};
+
 	struct throwing_type
 	{
 		throwing_type( std::nothrow_t, int i ) noexcept
@@ -137,6 +161,28 @@ TEST_CASE( "instanced_thread_local custom allocator throws strong exception guar
 	CHECK_THAT( object, UnorderedRangeEquals( std::array{ 1, 2 } ) );
 }
 
+TEST_CASE( "instanced_thread_local with fancy pointers, get, preserves over-alignment", "[instanced_thread_local]" )
+{
+	mclo::instanced_thread_local<over_aligned, fancy_allocator<over_aligned>> object;
+
+	auto& value = object.get();
+	value.values.front() = 42;
+
+	CHECK( reinterpret_cast<std::uintptr_t>( std::addressof( value ) ) % alignof( over_aligned ) == 0 );
+	CHECK( object.begin()->values.front() == 42 );
+}
+
+TEST_CASE( "PMR instanced_thread_local, construct a string, uses the supplied resource", "[instanced_thread_local]" )
+{
+	std::pmr::monotonic_buffer_resource resource;
+	mclo::pmr::instanced_thread_local<std::pmr::string> object( &resource );
+
+	auto& value = object.get( 128, 'a' );
+
+	CHECK( value.size() == 128 );
+	CHECK( value.get_allocator().resource() == &resource );
+}
+
 TEST_CASE( "instanced_thread_local custom type throws strong exception guarantee", "[instanced_thread_local]" )
 {
 	mclo::instanced_thread_local<throwing_type> object;
@@ -172,10 +218,34 @@ TEST_CASE(
 	CHECK( value == 16 );
 }
 
-TEST_CASE( "instanced_thread_local_value get is zero initialized", "[instanced_thread_local]" )
+TEST_CASE( "unset instanced_thread_local_value, get an integer, returns zero", "[instanced_thread_local]" )
 {
 	mclo::instanced_thread_local_value<int> object;
 	CHECK( object.get() == 0 );
+}
+
+TEST_CASE(
+	"instanced_thread_local_value, get a non-default-constructible value, preserves it", "[instanced_thread_local]"
+)
+{
+	mclo::instanced_thread_local_value<const small_value> object;
+
+	object.set( small_value( 42 ) );
+
+	CHECK( object.get().n == 42 );
+}
+
+TEST_CASE(
+	"instanced_thread_local_value, store null and first member pointers, distinguishes them", "[instanced_thread_local]"
+)
+{
+	mclo::instanced_thread_local_value<int small_value::*> object;
+
+	object.set( nullptr );
+	CHECK( object.get() == nullptr );
+
+	object.set( &small_value::n );
+	CHECK( object.get() == &small_value::n );
 }
 
 TEST_CASE( "instanced_thread_local_value set changes get result", "[instanced_thread_local]" )
