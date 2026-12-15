@@ -4,6 +4,7 @@
 #include "mclo/numeric/128_bit_integer.hpp"
 #include "mclo/numeric/standard_integer_type.hpp"
 #include "mclo/platform/warnings.hpp"
+#include "mclo/string/hex_convert.hpp"
 #include "mclo/utility/from_underlying.hpp"
 
 #include <climits>
@@ -12,6 +13,8 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <optional>
+#include <string_view>
 #include <type_traits>
 
 namespace mclo
@@ -94,10 +97,11 @@ namespace mclo
 	/// into the representation is lossy and, for a binary base, implicitly converting out to a floating point would
 	/// forfeit the determinism the type exists to provide.
 	///
-	/// @tparam Rep Standard integer type used to store the scaled representation, may be signed or unsigned
+	/// @tparam Rep Unqualified standard integer type used to store the scaled representation, signed or unsigned
 	/// @tparam Fraction Number of fractional bits (binary) or fractional digits (decimal) reserved within Rep
 	/// @tparam Base Radix of the fractional scale, see @ref fixed_point_base
 	template <standard_integral Rep, int Fraction, fixed_point_base Base = fixed_point_base::binary>
+		requires std::same_as<Rep, std::remove_cv_t<Rep>>
 	class fixed_point
 	{
 		static_assert( Fraction >= 0, "Fraction must be non-negative" );
@@ -106,6 +110,15 @@ namespace mclo
 
 		using intermediary_type = detail::fixed_point_wider_t<Rep>;
 		using unsigned_type = std::make_unsigned_t<Rep>;
+
+		template <standard_integral Int>
+		using scalar_wider = detail::fixed_point_wider<std::conditional_t<( sizeof( Int ) > sizeof( Rep ) ), Int, Rep>>;
+
+		template <standard_integral Int>
+		using scalar_intermediary_type = std::conditional_t<
+			std::is_signed_v<Rep> || std::is_signed_v<Int>,
+			typename scalar_wider<Int>::signed_type,
+			typename scalar_wider<Int>::unsigned_type>;
 
 		static_assert(
 			detail::fixed_point_scale_fits<Rep>( radix, Fraction ),
@@ -140,12 +153,25 @@ namespace mclo
 		{
 		}
 
-		/// @brief Construct from a real floating point value, scaling and truncating toward zero. The caller is
-		/// responsible for passing a value whose scaled magnitude fits within Rep.
+		/// @brief Construct from a floating point value, scaling in at least double precision and truncating toward
+		/// zero.
+		/// @pre The scaled value must be finite and in the range [Rep's lowest value, Rep's maximum value + 1).
 		template <std::floating_point Float>
 		constexpr explicit fixed_point( const Float value ) noexcept
-			: m_value( static_cast<Rep>( value * static_cast<Float>( scale ) ) )
 		{
+			using wide = std::common_type_t<Float, double>;
+			constexpr wide lower = static_cast<wide>( std::numeric_limits<Rep>::lowest() );
+			// The exclusive power-of-two bound is exact even when Rep's maximum rounds up in wide.
+			constexpr wide upper = detail::fixed_point_int_pow<wide>( 2, std::numeric_limits<Rep>::digits );
+			const wide input = static_cast<wide>( value );
+			if constexpr ( scale != 1 )
+			{
+				// Reject extreme inputs before the multiplication itself can overflow.
+				MCLO_ASSERT( input >= lower && input < upper, "Fixed point input is out of range" );
+			}
+			const wide scaled = input * static_cast<wide>( scale );
+			MCLO_ASSERT( scaled >= lower && scaled < upper, "Scaled fixed point value is out of range" );
+			m_value = static_cast<Rep>( scaled );
 		}
 
 		/// @brief Convert from another fixed_point configuration, rescaling the stored value into this type
@@ -273,30 +299,25 @@ namespace mclo
 			return { from_underlying, static_cast<Rep>( full / static_cast<intermediary_type>( rhs.m_value ) ) };
 		}
 
-		[[nodiscard]] constexpr friend fixed_point operator*( const fixed_point lhs, const Rep rhs ) noexcept
+		template <standard_integral Int>
+		[[nodiscard]] constexpr friend fixed_point operator*( const fixed_point lhs, const Int rhs ) noexcept
 		{
-			return {
-				from_underlying,
-				static_cast<Rep>( static_cast<unsigned_type>( lhs.m_value ) * static_cast<unsigned_type>( rhs ) )
-			};
+			using wide = scalar_intermediary_type<Int>;
+			return { from_underlying, static_cast<Rep>( static_cast<wide>( lhs.m_value ) * static_cast<wide>( rhs ) ) };
 		}
 
-		[[nodiscard]] constexpr friend fixed_point operator*( const Rep lhs, const fixed_point rhs ) noexcept
+		template <standard_integral Int>
+		[[nodiscard]] constexpr friend fixed_point operator*( const Int lhs, const fixed_point rhs ) noexcept
 		{
 			return rhs * lhs;
 		}
 
-		[[nodiscard]] constexpr friend fixed_point operator/( const fixed_point lhs, const Rep rhs ) noexcept
+		template <standard_integral Int>
+		[[nodiscard]] constexpr friend fixed_point operator/( const fixed_point lhs, const Int rhs ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( rhs != 0, "Division by zero" );
-			if constexpr ( std::is_signed_v<Rep> )
-			{
-				if ( lhs.m_value == std::numeric_limits<Rep>::min() && rhs == Rep{ -1 } )
-				{
-					return { from_underlying, std::numeric_limits<Rep>::min() };
-				}
-			}
-			return { from_underlying, static_cast<Rep>( lhs.m_value / rhs ) };
+			using wide = scalar_intermediary_type<Int>;
+			return { from_underlying, static_cast<Rep>( static_cast<wide>( lhs.m_value ) / static_cast<wide>( rhs ) ) };
 		}
 
 		constexpr fixed_point& operator+=( const fixed_point other ) noexcept
@@ -317,7 +338,8 @@ namespace mclo
 			return *this;
 		}
 
-		constexpr fixed_point& operator*=( const Rep other ) noexcept
+		template <standard_integral Int>
+		constexpr fixed_point& operator*=( const Int other ) noexcept
 		{
 			*this = *this * other;
 			return *this;
@@ -329,7 +351,8 @@ namespace mclo
 			return *this;
 		}
 
-		constexpr fixed_point& operator/=( const Rep other ) noexcept
+		template <standard_integral Int>
+		constexpr fixed_point& operator/=( const Int other ) noexcept
 		{
 			*this = *this / other;
 			return *this;
@@ -427,7 +450,11 @@ namespace mclo
 			const fixed_point a, const fixed_point b, const fixed_point t
 		) noexcept
 		{
-			return a + ( b - a ) * t;
+			const intermediary_type start = a.m_value;
+			const intermediary_type end = b.m_value;
+			const intermediary_type distance = start > end ? start - end : end - start;
+			const intermediary_type offset = distance * static_cast<intermediary_type>( t.m_value ) / scale;
+			return { from_underlying, static_cast<Rep>( start > end ? start - offset : start + offset ) };
 		}
 
 		/// @brief Clamp value into the inclusive range [ low, high ]
@@ -456,63 +483,178 @@ namespace mclo
 	/// @brief Decimal fixed point with 9 fractional digits stored in 64 bits
 	using fixed_d64 = fixed_point<std::int64_t, 9, fixed_point_base::decimal>;
 
+	namespace detail
+	{
+		template <typename Fixed, std::size_t N>
+		[[nodiscard]] consteval std::optional<typename Fixed::underlying_type> parse_fixed_point_literal(
+			const char ( &literal )[ N ]
+		) noexcept
+		{
+			using rep = typename Fixed::underlying_type;
+			constexpr bool binary_target = std::numeric_limits<Fixed>::radix == 2;
+			const std::string_view text( literal, N - 1 );
+			const bool hex = text.starts_with( "0x" ) || text.starts_with( "0X" );
+			const bool binary = text.starts_with( "0b" ) || text.starts_with( "0B" );
+			const bool octal = text.front() == '0' && text.find_first_of( ".eE" ) == std::string_view::npos;
+			const unsigned radix = hex ? 16 : binary ? 2 : octal ? 8 : 10;
+
+			std::uint8_t digits[ N ]{};
+			std::size_t count = 0;
+			std::int64_t exponent = 0;
+			bool after_point = false;
+			std::size_t i = hex || binary ? 2 : 0;
+			for ( ; i < text.size(); ++i )
+			{
+				const char c = text[ i ];
+				if ( hex ? ( c == 'p' || c == 'P' ) : ( c == 'e' || c == 'E' ) )
+				{
+					break;
+				}
+				if ( c == '.' )
+				{
+					after_point = true;
+				}
+				else if ( c != '\'' )
+				{
+					const auto digit = from_hex( c );
+					if ( count != 0 || digit != 0 )
+					{
+						digits[ count++ ] = digit;
+					}
+					if ( after_point )
+					{
+						exponent -= hex ? 4 : 1;
+					}
+				}
+			}
+			if ( count == 0 )
+			{
+				return rep{ 0 };
+			}
+			if ( i < text.size() )
+			{
+				++i;
+				const bool negative = text[ i ] == '-';
+				if ( negative || text[ i ] == '+' )
+				{
+					++i;
+				}
+				std::int64_t power = 0;
+				for ( ; i < text.size(); ++i )
+				{
+					if ( text[ i ] != '\'' )
+					{
+						power = power * 10 + ( text[ i ] - '0' );
+						if ( power > std::numeric_limits<int>::max() )
+						{
+							if ( negative && binary_target )
+							{
+								return rep{ 0 };
+							}
+							return std::nullopt;
+						}
+					}
+				}
+				exponent += negative ? -power : power;
+			}
+
+			std::uint64_t scale = Fixed::scale;
+			if ( hex )
+			{
+				// Express the binary exponent in whole hexadecimal digits, folding the leftover bits into scale.
+				const auto bits = ( exponent % 4 + 4 ) % 4;
+				scale <<= bits;
+				exponent = ( exponent - bits ) / 4;
+			}
+
+			// Multiply from the least significant digit, tracking precision lost below the raw unit.
+			std::uint64_t fraction = 0;
+			bool inexact = false;
+			for ( ; exponent < 0; ++exponent )
+			{
+				const auto digit = count != 0 ? digits[ --count ] : 0u;
+				fraction += digit * scale;
+				if ( fraction % radix != 0 )
+				{
+					if constexpr ( !binary_target )
+					{
+						return std::nullopt;
+					}
+					inexact = true;
+				}
+				fraction /= radix;
+				if ( count == 0 && fraction == 0 )
+				{
+					return rep{ 0 };
+				}
+			}
+
+			// Truncation must not hide a magnitude just above the largest representable value.
+			const std::uint64_t max_raw = std::numeric_limits<rep>::max() - ( inexact ? 1 : 0 );
+			const std::uint64_t max_whole = ( max_raw - fraction ) / scale;
+			std::uint64_t whole = 0;
+			const auto length = count + static_cast<std::size_t>( exponent );
+			for ( std::size_t j = 0; j < length; ++j )
+			{
+				whole = whole * radix + ( j < count ? digits[ j ] : 0u );
+				if ( whole > max_whole )
+				{
+					return std::nullopt;
+				}
+			}
+			return static_cast<rep>( whole * scale + fraction );
+		}
+
+		template <typename Fixed, char... Chars>
+		[[nodiscard]] consteval Fixed fixed_point_literal() noexcept
+		{
+			constexpr char literal[] = { Chars..., '\0' };
+			constexpr auto raw = parse_fixed_point_literal<Fixed>( literal );
+			static_assert( raw.has_value(), "Fixed point literal is out of range or loses decimal precision" );
+			return Fixed( from_underlying, *raw );
+		}
+	}
+
 	inline namespace literals
 	{
+		/// @brief Binary literals truncate toward zero, while decimal literals must be exact.
+		/// @details Out-of-range magnitudes are rejected at compile time before truncation.
+		/// @note The sign is applied after literal conversion. Use std::numeric_limits<T>::lowest() for the minimum.
 		inline namespace fixed_point_literals
 		{
-			/// @brief Create a fixed_b16 from a floating point literal
-			[[nodiscard]] constexpr fixed_b16 operator""_fb16( const long double value ) noexcept
+			/// @brief Create a fixed_b16 literal, truncating toward zero.
+			template <char... Chars>
+			[[nodiscard]] consteval fixed_b16 operator""_fb16() noexcept
 			{
-				return fixed_b16( static_cast<double>( value ) );
-			}
-			/// @brief Create a fixed_b16 from an integer literal
-			[[nodiscard]] constexpr fixed_b16 operator""_fb16( const unsigned long long value ) noexcept
-			{
-				return fixed_b16( static_cast<std::int16_t>( value ) );
+				return detail::fixed_point_literal<fixed_b16, Chars...>();
 			}
 
-			/// @brief Create a fixed_b32 from a floating point literal
-			[[nodiscard]] constexpr fixed_b32 operator""_fb32( const long double value ) noexcept
+			/// @brief Create a fixed_b32 literal, truncating toward zero.
+			template <char... Chars>
+			[[nodiscard]] consteval fixed_b32 operator""_fb32() noexcept
 			{
-				return fixed_b32( static_cast<double>( value ) );
-			}
-			/// @brief Create a fixed_b32 from an integer literal
-			[[nodiscard]] constexpr fixed_b32 operator""_fb32( const unsigned long long value ) noexcept
-			{
-				return fixed_b32( static_cast<std::int32_t>( value ) );
+				return detail::fixed_point_literal<fixed_b32, Chars...>();
 			}
 
-			/// @brief Create a fixed_b64 from a floating point literal
-			[[nodiscard]] constexpr fixed_b64 operator""_fb64( const long double value ) noexcept
+			/// @brief Create a fixed_b64 literal, truncating toward zero.
+			template <char... Chars>
+			[[nodiscard]] consteval fixed_b64 operator""_fb64() noexcept
 			{
-				return fixed_b64( static_cast<double>( value ) );
-			}
-			/// @brief Create a fixed_b64 from an integer literal
-			[[nodiscard]] constexpr fixed_b64 operator""_fb64( const unsigned long long value ) noexcept
-			{
-				return fixed_b64( static_cast<std::int64_t>( value ) );
+				return detail::fixed_point_literal<fixed_b64, Chars...>();
 			}
 
-			/// @brief Create a fixed_d32 from a floating point literal
-			[[nodiscard]] constexpr fixed_d32 operator""_fd32( const long double value ) noexcept
+			/// @brief Create an exactly representable fixed_d32 literal.
+			template <char... Chars>
+			[[nodiscard]] consteval fixed_d32 operator""_fd32() noexcept
 			{
-				return fixed_d32( static_cast<double>( value ) );
-			}
-			/// @brief Create a fixed_d32 from an integer literal
-			[[nodiscard]] constexpr fixed_d32 operator""_fd32( const unsigned long long value ) noexcept
-			{
-				return fixed_d32( static_cast<std::int32_t>( value ) );
+				return detail::fixed_point_literal<fixed_d32, Chars...>();
 			}
 
-			/// @brief Create a fixed_d64 from a floating point literal
-			[[nodiscard]] constexpr fixed_d64 operator""_fd64( const long double value ) noexcept
+			/// @brief Create an exactly representable fixed_d64 literal.
+			template <char... Chars>
+			[[nodiscard]] consteval fixed_d64 operator""_fd64() noexcept
 			{
-				return fixed_d64( static_cast<double>( value ) );
-			}
-			/// @brief Create a fixed_d64 from an integer literal
-			[[nodiscard]] constexpr fixed_d64 operator""_fd64( const unsigned long long value ) noexcept
-			{
-				return fixed_d64( static_cast<std::int64_t>( value ) );
+				return detail::fixed_point_literal<fixed_d64, Chars...>();
 			}
 		}
 	}
@@ -528,7 +670,7 @@ public:
 	static constexpr bool is_specialized = true;
 	static constexpr bool is_signed = underlying_limits::is_signed;
 	static constexpr bool is_integer = false;
-	static constexpr bool is_exact = false;
+	static constexpr bool is_exact = true;
 	static constexpr bool has_infinity = false;
 	static constexpr bool has_quiet_NaN = false;
 	static constexpr bool has_signaling_NaN = false;
@@ -540,7 +682,8 @@ public:
 	static constexpr bool is_iec559 = false;
 	static constexpr bool is_bounded = true;
 	static constexpr bool is_modulo = true;
-	static constexpr int digits = underlying_limits::digits;
+	static constexpr int digits =
+		Base == mclo::fixed_point_base::binary ? underlying_limits::digits : underlying_limits::digits10;
 	static constexpr int digits10 = underlying_limits::digits10;
 	static constexpr int max_digits10 = underlying_limits::max_digits10;
 	static constexpr int radix = Base == mclo::fixed_point_base::binary ? 2 : 10;
@@ -553,8 +696,7 @@ public:
 
 	static constexpr type min() noexcept
 	{
-		// Smallest positive value, matching floating-point std::numeric_limits::min()
-		return type( mclo::from_underlying, Rep( 1 ) );
+		return lowest();
 	}
 
 	static constexpr type lowest() noexcept
@@ -575,6 +717,26 @@ public:
 	static constexpr type round_error() noexcept
 	{
 		return type( mclo::from_underlying, Rep( 0 ) );
+	}
+
+	static constexpr type infinity() noexcept
+	{
+		return {};
+	}
+
+	static constexpr type quiet_NaN() noexcept
+	{
+		return {};
+	}
+
+	static constexpr type signaling_NaN() noexcept
+	{
+		return {};
+	}
+
+	static constexpr type denorm_min() noexcept
+	{
+		return {};
 	}
 };
 

@@ -22,16 +22,11 @@ namespace mclo
 		/// @brief Base of the decimal representation produced and consumed by the textual conversions
 		inline constexpr int decimal_radix = 10;
 
-		/// @brief Largest number of fractional digits any fixed_point formatter will emit, bounding stack buffers
-		inline constexpr int fixed_point_max_print_digits = 40;
-
-		/// @brief Maximum characters a fixed_point of this configuration can produce: a sign, the integer digits, a
-		/// decimal point and the larger of its own fractional digits or the formatter digit cap
+		/// @brief Space for a sign, integer digits, a decimal point and the exact fraction, excluding output padding
 		template <standard_integral Rep, int Fraction>
-		constexpr std::size_t fixed_point_max_chars = 1
-			+ ( std::numeric_limits<std::make_unsigned_t<Rep>>::digits10 + 1 ) + 1
-			+ static_cast<std::size_t>( Fraction > fixed_point_max_print_digits ? Fraction
-																				: fixed_point_max_print_digits );
+		constexpr std::size_t fixed_point_max_chars =
+			1 + ( std::numeric_limits<std::make_unsigned_t<Rep>>::digits10 + 1 ) + 1
+			+ static_cast<std::size_t>( Fraction );
 
 		/// @brief Return the magnitude of a possibly negative value as its unsigned counterpart
 		///
@@ -88,10 +83,8 @@ namespace mclo
 
 		/// @brief Render a fixed_point value into buffer as a decimal string, returning the character count
 		///
-		/// @details A negative precision emits the exact value with trailing zeros trimmed; a non-negative precision
-		/// emits exactly that many fractional digits, rounding halves away from zero and padding with zeros when more
-		/// digits are requested than the value holds. The integer part is written with std::to_chars and the fractional
-		/// digits come from fixed_point_fill_fraction.
+		/// @details A negative precision emits the exact value with trailing zeros trimmed. A non-negative precision
+		/// rounds halves away from zero, leaving any padding beyond Fraction digits to the caller.
 		template <standard_integral Rep, int Fraction, fixed_point_base Base>
 		[[nodiscard]] std::size_t fixed_point_to_chars(
 			std::array<char, fixed_point_max_chars<Rep, Fraction>>& buffer,
@@ -116,7 +109,6 @@ namespace mclo
 				if ( precision > 0 )
 				{
 					*out++ = '.';
-					out = std::fill_n( out, precision, '0' );
 				}
 				return static_cast<std::size_t>( out - buffer.data() );
 			}
@@ -155,12 +147,10 @@ namespace mclo
 
 				out = std::to_chars( out, last, whole ).ptr;
 
-				const int pad = precision > Fraction ? precision - Fraction : 0;
-				if ( emit + pad > 0 )
+				if ( emit > 0 )
 				{
 					*out++ = '.';
 					out = std::copy_n( digits.data(), emit, out );
-					out = std::fill_n( out, pad, '0' );
 				}
 				return static_cast<std::size_t>( out - buffer.data() );
 			}
@@ -168,9 +158,7 @@ namespace mclo
 
 		/// @brief Parse a decimal string into a fixed_point value, returning false on malformed or out-of-range input
 		///
-		/// @details The integer part and the fractional digits are each parsed with std::from_chars; the fractional
-		/// digits are then scaled into the representation, rounding the result half away from zero. Digits beyond the
-		/// representation's resolution cannot change the stored value and are ignored.
+		/// @details The fractional digits are scaled by decimal long multiplication, rounding halves away from zero.
 		template <standard_integral Rep, int Fraction, fixed_point_base Base>
 		[[nodiscard]] bool fixed_point_from_chars(
 			const std::string_view text, fixed_point<Rep, Fraction, Base>& out
@@ -178,9 +166,6 @@ namespace mclo
 		{
 			using unsigned_rep = std::make_unsigned_t<Rep>;
 			constexpr uint128_t scale = static_cast<uint128_t>( fixed_point<Rep, Fraction, Base>::scale );
-			// Up to 19 decimal digits (10^19 - 1 < UINT64_MAX) fit in std::uint64_t, and
-			// (10^19 - 1) * scale < 2^128 for all <= 64-bit Rep.
-			constexpr int max_fraction_digits = 19;
 
 			const char* cursor = text.data();
 			const char* const last = cursor + text.size();
@@ -221,16 +206,16 @@ namespace mclo
 				{
 					++cursor;
 				}
-				const int provided = static_cast<int>( cursor - fraction_begin );
-				if ( provided > 0 )
+				if ( cursor != fraction_begin )
 				{
 					any_digit = true;
-					const int kept = provided < max_fraction_digits ? provided : max_fraction_digits;
-					std::uint64_t fraction_value = 0;
-					std::from_chars( fraction_begin, fraction_begin + kept, fraction_value );
-
-					const uint128_t divisor = fixed_point_int_pow<uint128_t>( decimal_radix, kept );
-					fraction = ( static_cast<uint128_t>( fraction_value ) * scale + divisor / 2 ) / divisor;
+					// Every half-step is a multiple of 1 / (2 * scale), which terminates within Fraction + 1 digits.
+					const auto kept = std::min<std::ptrdiff_t>( cursor - fraction_begin, Fraction + 1 );
+					for ( const char* it = fraction_begin + kept; it != fraction_begin; )
+					{
+						const uint128_t digit = static_cast<uint128_t>( *--it - '0' );
+						fraction = ( digit * scale + fraction + ( it == fraction_begin ? 5 : 0 ) ) / decimal_radix;
+					}
 				}
 			}
 
@@ -266,7 +251,7 @@ namespace mclo
 		const std::size_t length = detail::fixed_point_to_chars( buffer, value, -1 );
 		if constexpr ( std::is_same_v<CharT, char> )
 		{
-			return os << std::string_view( buffer.data(), length );
+			return os << std::basic_string_view<CharT, Traits>( buffer.data(), length );
 		}
 		else
 		{
@@ -275,7 +260,7 @@ namespace mclo
 			{
 				wide_buffer[ i ] = static_cast<CharT>( buffer[ i ] );
 			}
-			return os << std::basic_string_view<CharT>( wide_buffer, length );
+			return os << std::basic_string_view<CharT, Traits>( wide_buffer, length );
 		}
 	}
 
@@ -321,16 +306,15 @@ namespace mclo
 /// @brief Format a fixed_point value as its exact decimal value
 ///
 /// @details With no specification the exact value is emitted with trailing zeros trimmed. An optional precision emits
-/// that many fractional digits, rounding halves away from zero.
+/// that many fractional digits, rounding halves away from zero and padding with zeros as needed.
 template <mclo::standard_integral Rep, int Fraction, mclo::fixed_point_base Base, typename CharT>
 struct std::formatter<mclo::fixed_point<Rep, Fraction, Base>, CharT>
 {
-	int precision = -1;
-
 	constexpr typename std::basic_format_parse_context<CharT>::iterator parse(
 		std::basic_format_parse_context<CharT>& ctx
 	)
 	{
+		m_precision = -1;
 		auto it = ctx.begin();
 		const auto end = ctx.end();
 		if ( it != end && *it == CharT( '.' ) )
@@ -340,10 +324,12 @@ struct std::formatter<mclo::fixed_point<Rep, Fraction, Base>, CharT>
 			bool any = false;
 			while ( it != end && *it >= CharT( '0' ) && *it <= CharT( '9' ) )
 			{
-				if ( value <= mclo::detail::fixed_point_max_print_digits )
+				const int digit = static_cast<int>( *it - CharT( '0' ) );
+				if ( value > ( std::numeric_limits<int>::max() - digit ) / 10 )
 				{
-					value = value * 10 + static_cast<int>( *it - CharT( '0' ) );
+					throw std::format_error( "fixed_point format precision is too large" );
 				}
+				value = value * 10 + digit;
 				any = true;
 				++it;
 			}
@@ -351,8 +337,7 @@ struct std::formatter<mclo::fixed_point<Rep, Fraction, Base>, CharT>
 			{
 				throw std::format_error( "fixed_point format precision requires at least one digit" );
 			}
-			precision =
-				value > mclo::detail::fixed_point_max_print_digits ? mclo::detail::fixed_point_max_print_digits : value;
+			m_precision = value;
 		}
 		if ( it != end && *it != CharT( '}' ) )
 		{
@@ -367,12 +352,19 @@ struct std::formatter<mclo::fixed_point<Rep, Fraction, Base>, CharT>
 	) const
 	{
 		std::array<char, mclo::detail::fixed_point_max_chars<Rep, Fraction>> buffer;
-		const std::size_t length = mclo::detail::fixed_point_to_chars( buffer, value, precision );
+		const std::size_t length = mclo::detail::fixed_point_to_chars( buffer, value, m_precision );
 		auto out = ctx.out();
 		for ( std::size_t i = 0; i < length; ++i )
 		{
 			*out++ = static_cast<CharT>( buffer[ i ] );
 		}
+		for ( int i = Fraction; i < m_precision; ++i )
+		{
+			*out++ = CharT( '0' );
+		}
 		return out;
 	}
+
+private:
+	int m_precision = -1;
 };

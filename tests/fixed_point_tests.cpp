@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <iterator>
 #include <sstream>
+#include <string>
 
 using namespace Catch::Matchers;
 
@@ -24,6 +26,34 @@ namespace
 
 	constexpr std::int32_t binary_scale = 65536;
 	constexpr std::int32_t decimal_scale = 10000;
+
+	template <typename Rep>
+	concept valid_rep = requires { typename mclo::fixed_point<Rep, 4>; };
+
+	static_assert( !valid_rep<const int> );
+	static_assert( !valid_rep<volatile unsigned> );
+
+	template <typename T>
+	concept accepts_scalar = requires( binary x, T y ) { x * y; } || requires( binary x, T y ) { y * x; }
+		|| requires( binary x, T y ) { x / y; } || requires( binary x, T y ) { x *= y; }
+		|| requires( binary x, T y ) { x /= y; };
+
+	static_assert( !accepts_scalar<double> );
+
+	struct string_format_context
+	{
+		using iterator = std::back_insert_iterator<std::string>;
+		std::string text;
+
+		iterator out()
+		{
+			return std::back_inserter( text );
+		}
+	};
+
+	struct custom_traits : std::char_traits<char>
+	{
+	};
 }
 
 TEST_CASE( "fixed_point default construction is zero", "[math][fixed_point]" )
@@ -63,6 +93,19 @@ TEST_CASE( "fixed_point converts back to floating point", "[math][fixed_point]" 
 	CHECK_THAT( static_cast<double>( binary( 0.75 ) ), WithinRel( 0.75 ) );
 }
 
+TEST_CASE(
+	"fixed_point from float near a precision boundary, scale, preserves representable raw values", "[math][fixed_point]"
+)
+{
+	using cents = mclo::fixed_point<std::int32_t, 2, mclo::fixed_point_base::decimal>;
+	using whole = mclo::fixed_point<std::uint64_t, 0>;
+
+	CONSTEVAL_CHECK( cents( 21474836.0f ).underlying() == 2147483600 );
+	CONSTEVAL_CHECK( mclo::fixed_d32( 134219.0f ).underlying() == 134219000 );
+	CONSTEVAL_CHECK( mclo::fixed_b64( -2147483648.0 ) == std::numeric_limits<mclo::fixed_b64>::lowest() );
+	CONSTEVAL_CHECK( whole( 0x1.fffffffffffffp63 ).underlying() == 18446744073709549568ULL );
+}
+
 TEST_CASE( "fixed_point addition and subtraction", "[math][fixed_point]" )
 {
 	CONSTEVAL_CHECK( binary( 2 ) + binary( 3 ) == binary( 5 ) );
@@ -96,6 +139,28 @@ TEST_CASE( "fixed_point scalar multiplication and division", "[math][fixed_point
 	CONSTEVAL_CHECK( ( binary( 1.5 ) * 2 ).underlying() == 3 * binary_scale );
 	CONSTEVAL_CHECK( ( 2 * binary( 1.5 ) ).underlying() == 3 * binary_scale );
 	CONSTEVAL_CHECK( ( binary( 3 ) / 2 ).underlying() == binary( 1.5 ).underlying() );
+}
+
+TEST_CASE(
+	"fixed_point with mixed integer scalars, multiply and divide, widens before arithmetic", "[math][fixed_point]"
+)
+{
+	using small = mclo::fixed_b16;
+	using large = mclo::fixed_b64;
+	constexpr auto minimum = std::numeric_limits<large>::lowest();
+
+	CONSTEVAL_CHECK( small( -1 ) * std::int16_t( -1 ) == small( 1 ) );
+	CONSTEVAL_CHECK( -1 * small( -1 ) == small( 1 ) );
+	CONSTEVAL_CHECK( small( 2 ) / 65536 == small( 0 ) );
+	CONSTEVAL_CHECK( small( -4 ) / 2u == small( -2 ) );
+	CONSTEVAL_CHECK( minimum / -1 == minimum );
+	CONSTEVAL_CHECK( minimum / std::numeric_limits<std::uint64_t>::max() == large( 0 ) );
+
+	small value( -1 );
+	value *= -1;
+	CHECK( value == small( 1 ) );
+	value /= 65536;
+	CHECK( value == small( 0 ) );
 }
 
 TEST_CASE( "fixed_point unary negation", "[math][fixed_point]" )
@@ -180,17 +245,23 @@ TEST_CASE( "fixed_point numeric_limits", "[math][fixed_point]" )
 	STATIC_CHECK( binary_limits::is_specialized );
 	STATIC_CHECK( binary_limits::is_signed );
 	STATIC_CHECK_FALSE( binary_limits::is_integer );
-	STATIC_CHECK_FALSE( binary_limits::is_exact );
+	STATIC_CHECK( binary_limits::is_exact );
 	STATIC_CHECK( binary_limits::is_bounded );
 	STATIC_CHECK( binary_limits::is_modulo );
 	STATIC_CHECK( binary_limits::radix == 2 );
 	STATIC_CHECK( binary_limits::digits == std::numeric_limits<std::int32_t>::digits );
 	STATIC_CHECK( binary_limits::epsilon().underlying() == 1 );
 	STATIC_CHECK( binary_limits::max().underlying() == std::numeric_limits<std::int32_t>::max() );
-	STATIC_CHECK( binary_limits::min().underlying() == 1 );
+	STATIC_CHECK( binary_limits::min() == binary_limits::lowest() );
 	STATIC_CHECK( binary_limits::lowest().underlying() == std::numeric_limits<std::int32_t>::lowest() );
+	STATIC_CHECK( std::numeric_limits<ubinary>::min() == ubinary( 0 ) );
+	STATIC_CHECK( binary_limits::infinity() == binary() );
+	STATIC_CHECK( binary_limits::quiet_NaN() == binary() );
+	STATIC_CHECK( binary_limits::signaling_NaN() == binary() );
+	STATIC_CHECK( binary_limits::denorm_min() == binary() );
 
 	STATIC_CHECK( std::numeric_limits<decimal>::radix == 10 );
+	STATIC_CHECK( std::numeric_limits<decimal>::digits == std::numeric_limits<std::int32_t>::digits10 );
 }
 
 TEST_CASE( "fixed_point user defined literals", "[math][fixed_point]" )
@@ -208,6 +279,62 @@ TEST_CASE( "fixed_point user defined literals", "[math][fixed_point]" )
 	CHECK( 3_fb64 == mclo::fixed_b64( 3 ) );
 	CHECK( 1.25_fd64 == mclo::fixed_d64( 1.25 ) );
 	CHECK( 3_fd64 == mclo::fixed_d64( 3 ) );
+}
+
+TEST_CASE(
+	"fixed_point literals at representation boundaries, convert, preserve every raw digit", "[math][fixed_point]"
+)
+{
+	using namespace mclo::literals;
+
+	STATIC_CHECK( ( 1.001_fd32 ).underlying() == 1001 );
+	STATIC_CHECK( 127.99609375_fb16 == std::numeric_limits<mclo::fixed_b16>::max() );
+	STATIC_CHECK( 32767.9999847412109375_fb32 == std::numeric_limits<mclo::fixed_b32>::max() );
+	STATIC_CHECK( 2147483647.99999999976716935634613037109375_fb64 == std::numeric_limits<mclo::fixed_b64>::max() );
+	STATIC_CHECK( 2147483.647_fd32 == std::numeric_limits<mclo::fixed_d32>::max() );
+	STATIC_CHECK( 9223372036.854775807_fd64 == std::numeric_limits<mclo::fixed_d64>::max() );
+	STATIC_CHECK( ( 0.00000000023283064365386962890625_fb64 ).underlying() == 1 );
+}
+
+TEST_CASE( "inexact binary fixed_point literals, convert, truncate toward zero", "[math][fixed_point]" )
+{
+	using namespace mclo::literals;
+
+	STATIC_CHECK( ( 0.1_fb16 ).underlying() == 25 );
+	STATIC_CHECK( ( -0.1_fb32 ).underlying() == -6553 );
+	STATIC_CHECK( ( 0.1_fb64 ).underlying() == 429496729 );
+	STATIC_CHECK( 0x1p-33_fb64 == 0_fb64 );
+	STATIC_CHECK( 1e-100000_fb16 == 0_fb16 );
+}
+
+TEST_CASE(
+	"fixed_point literals with excess decimal precision or overflow, parse, reject before truncation",
+	"[math][fixed_point]"
+)
+{
+	using mclo::detail::parse_fixed_point_literal;
+
+	STATIC_CHECK_FALSE( parse_fixed_point_literal<mclo::fixed_d32>( "1.2345" ).has_value() );
+	STATIC_CHECK_FALSE( parse_fixed_point_literal<mclo::fixed_d64>( "0x1p-10" ).has_value() );
+	STATIC_CHECK_FALSE( parse_fixed_point_literal<mclo::fixed_b16>( "128" ).has_value() );
+	STATIC_CHECK_FALSE( parse_fixed_point_literal<mclo::fixed_b16>( "127.996093751" ).has_value() );
+	STATIC_CHECK_FALSE( parse_fixed_point_literal<mclo::fixed_d64>( "9223372036.854775808" ).has_value() );
+}
+
+TEST_CASE(
+	"fixed_point literals with separators and exponents, convert, respect the source radix", "[math][fixed_point]"
+)
+{
+	using namespace mclo::literals;
+
+	STATIC_CHECK( 0b1'010_fb16 == 10_fb16 );
+	STATIC_CHECK( 012_fb32 == 10_fb32 );
+	STATIC_CHECK( 0x1e_fd32 == 30_fd32 );
+	STATIC_CHECK( 1'001e-3_fd32 == 1.001_fd32 );
+	STATIC_CHECK( .00125e+3_fd64 == 1.25_fd64 );
+	STATIC_CHECK( 0x1.8p-1_fb16 == 0.75_fb16 );
+	STATIC_CHECK( 0x1p-32_fb64 == std::numeric_limits<mclo::fixed_b64>::epsilon() );
+	STATIC_CHECK( 0X1.FP+3_fd32 == 15.5_fd32 );
 }
 
 TEST_CASE( "fixed_point abs", "[math][fixed_point]" )
@@ -261,6 +388,20 @@ TEST_CASE( "fixed_point lerp", "[math][fixed_point]" )
 	CONSTEVAL_CHECK( lerp( binary( 2 ), binary( 4 ), binary( 0 ) ) == binary( 2 ) );
 	CONSTEVAL_CHECK( lerp( binary( 2 ), binary( 4 ), binary( 1 ) ) == binary( 4 ) );
 	CONSTEVAL_CHECK( lerp( binary( 2 ), binary( 4 ), binary( 0.5 ) ) == binary( 3 ) );
+}
+
+TEST_CASE( "fixed_point endpoints wider than the representation, lerp, preserves the midpoint", "[math][fixed_point]" )
+{
+	using small = mclo::fixed_b16;
+	using large = mclo::fixed_b64;
+	using limits = std::numeric_limits<large>;
+	using ularge = mclo::fixed_point<std::uint64_t, 63>;
+
+	CONSTEVAL_CHECK( lerp( small( -100 ), small( 100 ), small( 0.5 ) ) == small( 0 ) );
+	CONSTEVAL_CHECK( lerp( ubinary( 4 ), ubinary( 2 ), ubinary( 0.5 ) ) == ubinary( 3 ) );
+	CONSTEVAL_CHECK( lerp( limits::lowest(), limits::max(), large( 0.5 ) ).underlying() == -1 );
+	CONSTEVAL_CHECK( lerp( limits::max(), limits::lowest(), large( 0.5 ) ) == large( 0 ) );
+	CONSTEVAL_CHECK( lerp( ularge( 1 ), ularge( 0 ), ularge( 0.5 ) ) == ularge( 0.5 ) );
 }
 
 TEST_CASE( "fixed_point clamp", "[math][fixed_point]" )
@@ -367,6 +508,48 @@ TEST_CASE( "fixed_point stream round trip", "[math][fixed_point]" )
 	CHECK( value == decimal( 3.75 ) );
 }
 
+TEST_CASE( "fixed_point at the finest binary scale, stream round trip, preserves low bits", "[math][fixed_point]" )
+{
+	using fine = mclo::fixed_point<std::uint64_t, 63>;
+	const fine original( mclo::from_underlying, 7 );
+	std::stringstream stream;
+	fine restored;
+
+	stream << original;
+	stream >> restored;
+
+	CHECK_FALSE( stream.fail() );
+	CHECK( restored == original );
+}
+
+TEST_CASE(
+	"fixed_point with long fractional input, stream extraction, rounds exact ties away from zero", "[math][fixed_point]"
+)
+{
+	using fine_decimal = mclo::fixed_point<std::uint64_t, 19, mclo::fixed_point_base::decimal>;
+	std::istringstream stream(
+		"-0.000000000116415321826934814453125 0.0000000001164153218269348144531249999 0.00000000000000000005"
+	);
+	mclo::fixed_b64 tie, below;
+	fine_decimal decimal_tie;
+
+	stream >> tie >> below >> decimal_tie;
+
+	CHECK_FALSE( stream.fail() );
+	CHECK( tie.underlying() == -1 );
+	CHECK( below.underlying() == 0 );
+	CHECK( decimal_tie.underlying() == 1 );
+}
+
+TEST_CASE( "fixed_point with custom stream traits, insert, preserves the stream traits", "[math][fixed_point]" )
+{
+	std::basic_ostringstream<char, custom_traits> stream;
+
+	stream << binary( -1.5 );
+
+	CHECK( stream.str() == "-1.5" );
+}
+
 TEST_CASE( "fixed_point format default is exact and trimmed", "[math][fixed_point]" )
 {
 	CHECK( std::format( "{}", binary( 1.5 ) ) == "1.5" );
@@ -382,6 +565,35 @@ TEST_CASE( "fixed_point format with precision rounds half away from zero", "[mat
 	CHECK( std::format( "{:.0}", binary( 1.5 ) ) == "2" );
 	// 1.0050 exactly, rounded to two decimals rounds the half up
 	CHECK( std::format( "{:.2}", decimal( mclo::from_underlying, 10050 ) ) == "1.01" );
+}
+
+TEST_CASE(
+	"fixed_point with excess precision, format, emits all significant digits and padding", "[math][fixed_point]"
+)
+{
+	using whole = mclo::fixed_point<int, 0>;
+	using fine = mclo::fixed_point<std::uint64_t, 63>;
+	const fine value( mclo::from_underlying, 7 );
+
+	CHECK( std::format( "{:.80}", mclo::fixed_b16( 1.5 ) ) == "1.5" + std::string( 79, '0' ) );
+	CHECK( std::format( L"{:.64}", whole( 2 ) ) == L"2." + std::wstring( 64, L'0' ) );
+	CHECK( std::format( "{:.45}", value ) == "0.000000000000000000758941520739853103805216961" );
+}
+
+TEST_CASE(
+	"fixed_point formatter with previous precision, parse empty spec, restores exact output", "[math][fixed_point]"
+)
+{
+	std::formatter<binary> formatter;
+	std::format_parse_context first( ".1}" ), second( "}" ), overflow( ".2147483648}" );
+	string_format_context context;
+
+	formatter.parse( first );
+	formatter.parse( second );
+	formatter.format( binary( 1.25 ), context );
+
+	CHECK( context.text == "1.25" );
+	CHECK_THROWS_AS( formatter.parse( overflow ), std::format_error );
 }
 
 TEST_CASE( "unsigned fixed_point, stream parse negative input, sets failbit", "[math][fixed_point]" )
