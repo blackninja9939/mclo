@@ -42,8 +42,10 @@ namespace mclo
 	};
 
 	/// @brief Queries the host machine's physical CPU topology.
-	/// @details Only the first 64 logical processors are represented; on Windows this is processor group 0. On
-	/// platforms without topology support each logical processor is reported as its own @ref core_class::unknown core.
+	/// @details Only the first 64 logical processors are represented; on Windows this is processor group 0. Linux uses
+	/// Intel Core and Atom CPU lists when exposed, otherwise it ranks cores by scheduler capacity when available.
+	/// On platforms without topology support each logical processor is reported as its own @ref core_class::unknown
+	/// core.
 	/// @return The physical cores of the machine, or a single core if the query fails.
 	[[nodiscard]] cpu_topology query_cpu_topology();
 }

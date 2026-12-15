@@ -1,18 +1,24 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "../source/threading/linux_cpu_topology.hpp"
+
 #include "mclo/threading/adaptive_waiter.hpp"
 #include "mclo/threading/atomic_intrusive_forward_list.hpp"
 #include "mclo/threading/condition_variable.hpp"
 #include "mclo/threading/cpu_topology.hpp"
 #include "mclo/threading/mutex.hpp"
+#include "mclo/threading/thread_properties.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
 #include <limits>
+#include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -21,6 +27,7 @@ static_assert( !std::is_copy_constructible_v<mclo::condition_variable> );
 static_assert( !std::is_copy_assignable_v<mclo::condition_variable> );
 static_assert( !std::is_move_constructible_v<mclo::condition_variable> );
 static_assert( !std::is_move_assignable_v<mclo::condition_variable> );
+static_assert( mclo::has_enum_size<mclo::thread_priority> );
 
 namespace
 {
@@ -195,6 +202,69 @@ TEST_CASE(
 	}
 
 	SUCCEED();
+}
+
+TEST_CASE(
+	"Linux CPU topology, classifying cores from sysfs, uses complete core types or capacity",
+	"[threading][cpu_topology]"
+)
+{
+	mclo::cpu_topology topology{ { { 0x3 }, { 0x4 }, { std::uint64_t{ 1 } << 63 } } };
+	std::map<std::string_view, std::string_view> sysfs;
+	const auto read_line = [ & ]( const std::string_view path ) -> std::optional<std::string_view> {
+		if ( const auto it = sysfs.find( path ); it != sysfs.end() )
+		{
+			return it->second;
+		}
+		return std::nullopt;
+	};
+
+	SECTION( "Intel lists include ranges, singletons and CPUs beyond the mask" )
+	{
+		sysfs[ "/sys/bus/event_source/devices/cpu_core/cpus" ] = "0-1,63-80";
+		sysfs[ "/sys/bus/event_source/devices/cpu_atom/cpus" ] = "2";
+		mclo::detail::classify_linux_cores( topology, read_line );
+
+		CHECK( topology.m_is_hybrid );
+		CHECK( topology.m_cores[ 0 ].m_class == mclo::core_class::performance );
+		CHECK( topology.m_cores[ 1 ].m_class == mclo::core_class::efficiency );
+		CHECK( topology.m_cores[ 2 ].m_class == mclo::core_class::performance );
+	}
+
+	SECTION( "split SMT siblings or differing boost frequencies alone cannot establish core types" )
+	{
+		SECTION( "split siblings" )
+		{
+			sysfs[ "/sys/bus/event_source/devices/cpu_core/cpus" ] = "0,63";
+			sysfs[ "/sys/bus/event_source/devices/cpu_atom/cpus" ] = "1-2";
+		}
+		SECTION( "only boost frequencies" )
+		{
+			sysfs[ "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq" ] = "5800000";
+			sysfs[ "/sys/devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq" ] = "5600000";
+			sysfs[ "/sys/devices/system/cpu/cpu63/cpufreq/cpuinfo_max_freq" ] = "5600000";
+		}
+		mclo::detail::classify_linux_cores( topology, read_line );
+
+		CHECK_FALSE( topology.m_is_hybrid );
+		for ( const mclo::cpu_core& core : topology.m_cores )
+		{
+			CHECK( core.m_class == mclo::core_class::unknown );
+		}
+	}
+
+	SECTION( "scheduler capacity identifies the highest capacity cores without Intel lists" )
+	{
+		sysfs[ "/sys/devices/system/cpu/cpu0/cpu_capacity" ] = "512";
+		sysfs[ "/sys/devices/system/cpu/cpu2/cpu_capacity" ] = "1024";
+		sysfs[ "/sys/devices/system/cpu/cpu63/cpu_capacity" ] = "1024";
+		mclo::detail::classify_linux_cores( topology, read_line );
+
+		CHECK( topology.m_is_hybrid );
+		CHECK( topology.m_cores[ 0 ].m_class == mclo::core_class::efficiency );
+		CHECK( topology.m_cores[ 1 ].m_class == mclo::core_class::performance );
+		CHECK( topology.m_cores[ 2 ].m_class == mclo::core_class::performance );
+	}
 }
 
 TEST_CASE( "query_cpu_topology, returns non-empty valid physical cores", "[threading][cpu_topology]" )

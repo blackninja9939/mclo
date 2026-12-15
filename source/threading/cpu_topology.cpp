@@ -91,6 +91,8 @@ namespace
 
 #elif defined( MCLO_OS_LINUX )
 
+#include "linux_cpu_topology.hpp"
+
 #include <charconv>
 #include <cstdint>
 #include <fstream>
@@ -143,19 +145,6 @@ namespace
 	{
 		mclo::cpu_topology topology;
 
-		// Each physical core is represented once, by its lowest numbered logical processor. Both cpu_capacity (ARM
-		// big.LITTLE / newer kernels) and cpuinfo_max_freq (x86 hybrid) are collected independently so we never mix
-		// incompatible scales across cores.
-		struct raw_core
-		{
-			std::uint64_t m_mask;
-			unsigned long m_capacity;
-			unsigned long m_max_freq;
-		};
-		mclo::small_vector<raw_core, 64> raw_cores;
-		bool have_capacities = true;
-		bool have_max_freqs = true;
-
 		for ( unsigned int cpu = 0; cpu < 64; ++cpu )
 		{
 			const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string( cpu );
@@ -170,77 +159,13 @@ namespace
 
 			// Only the lowest numbered sibling represents the physical core, so each core is added exactly once.
 			const std::uint64_t lowest = sibling_mask & ( ~sibling_mask + 1 );
-			if ( lowest != ( std::uint64_t{ 1 } << cpu ) )
+			if ( lowest == ( std::uint64_t{ 1 } << cpu ) )
 			{
-				continue;
-			}
-
-			unsigned long capacity = 0;
-			if ( const std::optional<std::string> text = read_sysfs_line( base + "/cpu_capacity" ) )
-			{
-				const auto [ ptr, ec ] = std::from_chars( text->data(), text->data() + text->size(), capacity );
-				if ( ec != std::errc{} )
-				{
-					have_capacities = false;
-				}
-			}
-			else
-			{
-				have_capacities = false;
-			}
-
-			unsigned long max_freq = 0;
-			if ( const std::optional<std::string> freq = read_sysfs_line( base + "/cpufreq/cpuinfo_max_freq" ) )
-			{
-				const auto [ ptr, ec ] = std::from_chars( freq->data(), freq->data() + freq->size(), max_freq );
-				if ( ec != std::errc{} )
-				{
-					have_max_freqs = false;
-				}
-			}
-			else
-			{
-				have_max_freqs = false;
-			}
-
-			raw_cores.push_back( { sibling_mask, capacity, max_freq } );
-		}
-
-		// Prefer cpu_capacity when available on every core; otherwise fall back to cpuinfo_max_freq.
-		const bool use_capacity = have_capacities;
-		const bool have_metric = use_capacity || have_max_freqs;
-		const auto get_metric = [ use_capacity ]( const raw_core& core ) {
-			return use_capacity ? core.m_capacity : core.m_max_freq;
-		};
-
-		// A machine is hybrid only when every core reported the chosen metric and they are not all equal; the highest
-		// metric cores are the performance cores.
-		unsigned long min_metric = 0;
-		unsigned long max_metric = 0;
-		if ( have_metric && !raw_cores.empty() )
-		{
-			min_metric = max_metric = get_metric( raw_cores.front() );
-			for ( const raw_core& core : raw_cores )
-			{
-				const unsigned long metric = get_metric( core );
-				min_metric = std::min( min_metric, metric );
-				max_metric = std::max( max_metric, metric );
+				topology.m_cores.push_back( { sibling_mask, mclo::core_class::unknown } );
 			}
 		}
 
-		topology.m_is_hybrid = max_metric != min_metric;
-		topology.m_cores.reserve( raw_cores.size() );
-		for ( const raw_core& core : raw_cores )
-		{
-			mclo::core_class classification = mclo::core_class::unknown;
-			if ( topology.m_is_hybrid )
-			{
-				classification =
-					get_metric( core ) == max_metric ? mclo::core_class::performance : mclo::core_class::efficiency;
-			}
-			topology.m_cores.push_back( { core.m_mask, classification } );
-		}
-
+		mclo::detail::classify_linux_cores( topology, read_sysfs_line );
 		return topology;
 	}
 }

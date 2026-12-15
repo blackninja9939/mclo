@@ -19,6 +19,7 @@ add_library( ${LIBRARY_TARGET_NAME}
     "threading/thread_local_key.cpp"
     "threading/thread_properties.cpp"
     "threading/cpu_topology.cpp"
+    "threading/linux_cpu_topology.hpp"
     "platform/windows_wrapper.cpp"
     "platform/shared_library.cpp"
     "allocator/arena_allocator.cpp"
