@@ -5,8 +5,77 @@
 #include "mclo/container/small_vector.hpp"
 #include "mclo/meta/type_list.hpp"
 
+#include <memory_resource>
+
 namespace
 {
+	using pmr_vector = mclo::packed_int_vector<5, unsigned, std::pmr::vector<unsigned>>;
+	static_assert( std::same_as<pmr_vector::allocator_type, std::pmr::polymorphic_allocator<pmr_vector::value_type>> );
+	static_assert(
+		std::same_as<decltype( std::declval<const pmr_vector&>().get_allocator() ), pmr_vector::allocator_type>
+	);
+	static_assert( std::uses_allocator_v<pmr_vector, std::pmr::polymorphic_allocator<pmr_vector>> );
+	static_assert(
+		std::is_nothrow_swappable_v<pmr_vector> == std::is_nothrow_swappable_v<pmr_vector::underlying_container>
+	);
+	static_assert( std::is_nothrow_swappable_v<mclo::packed_int_vector<32>> );
+
+	template <typename T>
+	void accept_vector( T );
+
+	template <typename T>
+	concept implicit_size_allocator = requires( typename T::size_type size, typename T::allocator_type alloc ) {
+		accept_vector<T>( { size, alloc } );
+	};
+
+	static_assert( !implicit_size_allocator<pmr_vector> );
+
+	template <typename T>
+	struct nonzero_allocator : std::allocator<T>
+	{
+		using propagate_on_container_swap = std::true_type;
+		using propagate_on_container_move_assignment = std::true_type;
+		using is_always_equal = std::false_type;
+
+		int id;
+
+		explicit nonzero_allocator( const int id = 0 ) noexcept
+			: id( id )
+		{
+		}
+
+		template <typename U>
+		nonzero_allocator( const nonzero_allocator<U>& other ) noexcept
+			: id( other.id )
+		{
+		}
+
+		bool operator==( const nonzero_allocator& other ) const noexcept
+		{
+			return id == other.id;
+		}
+
+		void construct( unsigned* ptr )
+		{
+			std::construct_at( ptr, 42u );
+		}
+	};
+
+	struct narrow_storage : std::vector<std::uint8_t>
+	{
+		using size_type = std::uint8_t;
+
+		size_type max_size() const noexcept
+		{
+			return 255;
+		}
+
+		size_type size() const noexcept
+		{
+			return static_cast<size_type>( std::vector<std::uint8_t>::size() );
+		}
+	};
+
 	template <typename ContainerType>
 	struct test_wrapper
 	{
@@ -236,6 +305,9 @@ TEMPLATE_LIST_TEST_CASE( "packed_int_vector, move constructor", "[packed_int_vec
 
 	CHECK( moved.size() == 8 );
 	CHECK( moved.get( 3 ) == max_val );
+	REQUIRE( original.empty() );
+	original.push_back( max_val );
+	CHECK( original.front() == max_val );
 }
 
 TEMPLATE_LIST_TEST_CASE( "packed_int_vector, move assignment", "[packed_int_vector]", test_types )
@@ -251,6 +323,133 @@ TEMPLATE_LIST_TEST_CASE( "packed_int_vector, move assignment", "[packed_int_vect
 
 	CHECK( other.size() == 8 );
 	CHECK( other.get( 5 ) == max_val );
+	REQUIRE( original.empty() );
+	original.resize( 8 );
+	CHECK( original.get( 5 ) == 0 );
+}
+
+TEST_CASE( "packed_int_vector, self assignment, preserves the contents", "[packed_int_vector]" )
+{
+	mclo::packed_int_vector<5> v{ 1, 2, 3 };
+	const auto copy = v;
+	auto& alias = v;
+
+	v = alias;
+	CHECK( v == copy );
+	v = std::move( alias );
+	CHECK( v == copy );
+}
+
+TEST_CASE(
+	"packed_int_vector, oversized initializer list with narrow size, throws before narrowing", "[packed_int_vector]"
+)
+{
+	const auto construct = []<std::size_t... I>( std::index_sequence<I...> ) {
+		return mclo::packed_int_vector<1, std::uint8_t, narrow_storage>{ ( I & 1 )... };
+	};
+
+	CHECK_THROWS_AS( construct( std::make_index_sequence<256>{} ), std::length_error );
+}
+
+TEST_CASE( "packed_int_vector with nonzero default insertion, growth, zeroes new words", "[packed_int_vector]" )
+{
+	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, nonzero_allocator<unsigned>>>;
+	vec_type v( 1 );
+	CHECK( v.front() == 0 );
+
+	v.resize( 20 );
+	CHECK( v == vec_type( 20, 0 ) );
+
+	vec_type appended;
+	appended.push_back( 32 );
+	CHECK( appended.front() == 0 );
+	CHECK( appended.underlying().back() == 0 );
+}
+
+TEST_CASE( "packed_int_vector, nested PMR construction, uses the outer resource", "[packed_int_vector]" )
+{
+	std::pmr::monotonic_buffer_resource resource;
+	std::pmr::vector<pmr_vector> vectors( &resource );
+	pmr_vector source{ 1, 2, 3 };
+
+	vectors.emplace_back( 4, 7 );
+	vectors.push_back( source );
+	vectors.push_back( std::move( source ) );
+
+	CHECK( source.empty() );
+	CHECK( vectors[ 0 ].front() == 7 );
+	CHECK( vectors[ 1 ] == vectors[ 2 ] );
+	for ( const auto& v : vectors )
+	{
+		CHECK( v.get_allocator().resource() == &resource );
+	}
+}
+
+TEST_CASE( "packed_int_vector, list assignment, retains a propagating allocator and storage", "[packed_int_vector]" )
+{
+	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, nonzero_allocator<unsigned>>>;
+	vec_type v( 20, 7, vec_type::allocator_type( 17 ) );
+	const auto* data = v.underlying().data();
+
+	v = { 1, 2, 3 };
+
+	CHECK( v.get_allocator().id == 17 );
+	CHECK( v.underlying().data() == data );
+	CHECK( v == vec_type{ 1, 2, 3 } );
+}
+
+TEST_CASE( "packed_int_vector, swap with propagating allocators, exchanges allocator state", "[packed_int_vector]" )
+{
+	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, nonzero_allocator<unsigned>>>;
+	vec_type a( { 1, 2 }, vec_type::allocator_type( 17 ) );
+	vec_type b( 4, 7, vec_type::allocator_type( 23 ) );
+
+	swap( a, b );
+
+	CHECK( a.get_allocator().id == 23 );
+	CHECK( b.get_allocator().id == 17 );
+	CHECK( a == vec_type( 4, 7 ) );
+	CHECK( b == vec_type{ 1, 2 } );
+}
+
+TEST_CASE( "packed_int_vector, swap with equal PMR allocators, exchanges buffers", "[packed_int_vector]" )
+{
+	std::pmr::monotonic_buffer_resource resource;
+	pmr_vector a( { 1, 2 }, &resource );
+	pmr_vector b( 4, 7, &resource );
+	const auto* data = a.underlying().data();
+
+	swap( a, b );
+
+	CHECK( a == pmr_vector( 4, 7 ) );
+	CHECK( b == pmr_vector{ 1, 2 } );
+	CHECK( b.underlying().data() == data );
+}
+
+TEST_CASE(
+	"packed_int_vector, allocation failure during transfer, preserves storage invariants", "[packed_int_vector]"
+)
+{
+	std::byte buffer[ 1024 ];
+	std::pmr::monotonic_buffer_resource limited( buffer, sizeof( buffer ), std::pmr::null_memory_resource() );
+	pmr_vector dst( 2, 9, &limited );
+	pmr_vector src( 4096, 7 );
+
+	SECTION( "copy assignment empties the destination" )
+	{
+		CHECK_THROWS_AS( dst = src, std::bad_alloc );
+		CHECK( dst.empty() );
+	}
+	SECTION( "move assignment empties the destination" )
+	{
+		CHECK_THROWS_AS( dst = std::move( src ), std::bad_alloc );
+		CHECK( dst.empty() );
+	}
+
+	CHECK( src == pmr_vector( 4096, 7 ) );
+	CHECK( dst.get_allocator().resource() == &limited );
+	dst.resize( 3 );
+	CHECK( dst.back() == 0 );
 }
 
 TEMPLATE_LIST_TEST_CASE( "packed_int_vector, member swap", "[packed_int_vector]", test_types )

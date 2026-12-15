@@ -15,9 +15,13 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <type_traits>
 
 namespace mclo::detail
 {
+	template <typename T>
+	concept packed_int_word = standard_unsigned_integral<T> && std::same_as<T, std::remove_cv_t<T>>;
+
 	/// @brief CRTP base providing packed integer access algorithms
 	/// @details Implements all bit-manipulation operations (get, set, exchange, fill, for_each)
 	/// on top of a Derived type that provides physical storage access.
@@ -29,7 +33,7 @@ namespace mclo::detail
 	/// - constexpr const underlying_type* derived_data() const noexcept;
 	/// - constexpr size_type derived_size() const noexcept;           (virtual element count)
 	/// - constexpr size_type derived_physical_size() const noexcept;  (physical element count)
-	template <std::size_t BitWidth, std::unsigned_integral UnderlyingType, typename SizeType, typename Derived>
+	template <std::size_t BitWidth, packed_int_word UnderlyingType, typename SizeType, typename Derived>
 	class packed_int_base
 	{
 		static constexpr std::size_t bits_per_underlying = sizeof( UnderlyingType ) * CHAR_BIT;
@@ -133,8 +137,8 @@ namespace mclo::detail
 		constexpr void set( const size_type index, const value_type value ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( index < size(), "Index out of range" );
-			MCLO_DEBUG_ASSERT( value <= mask, "Value exceeds maximum for BitWidth" );
 
+			const auto uvalue = static_cast<underlying_type>( value & mask );
 			const std::size_t bit_offset = index * bit_width;
 			const auto physical_index = static_cast<size_type>( bit_offset / bits_per_underlying );
 			const std::size_t bit_index = bit_offset % bits_per_underlying;
@@ -142,7 +146,7 @@ namespace mclo::detail
 			auto* data = as_derived().derived_data();
 			auto& physical = data[ physical_index ];
 			physical &= static_cast<underlying_type>( ~( mask << bit_index ) );
-			physical |= static_cast<underlying_type>( static_cast<underlying_type>( value ) << bit_index );
+			physical |= static_cast<underlying_type>( uvalue << bit_index );
 
 			if constexpr ( values_cross_boundaries )
 			{
@@ -157,8 +161,7 @@ namespace mclo::detail
 					auto& next_physical = data[ physical_index + 1 ];
 					next_physical &=
 						static_cast<underlying_type>( ~( ( underlying_type{ 1 } << remaining_bits ) - 1 ) );
-					next_physical |=
-						static_cast<underlying_type>( static_cast<underlying_type>( value ) >> bits_in_first );
+					next_physical |= static_cast<underlying_type>( uvalue >> bits_in_first );
 				}
 			}
 		}
@@ -170,8 +173,8 @@ namespace mclo::detail
 		[[nodiscard]] constexpr value_type exchange( const size_type index, const value_type value ) noexcept
 		{
 			MCLO_DEBUG_ASSERT( index < size(), "Index out of range" );
-			MCLO_DEBUG_ASSERT( value <= mask, "Value exceeds maximum for BitWidth" );
 
+			const auto uvalue = static_cast<underlying_type>( value & mask );
 			const std::size_t bit_offset = index * bit_width;
 			const auto physical_index = static_cast<size_type>( bit_offset / bits_per_underlying );
 			const std::size_t bit_index = bit_offset % bits_per_underlying;
@@ -182,7 +185,7 @@ namespace mclo::detail
 			underlying_type old_val = static_cast<underlying_type>( physical >> bit_index );
 
 			physical &= static_cast<underlying_type>( ~( mask << bit_index ) );
-			physical |= static_cast<underlying_type>( static_cast<underlying_type>( value ) << bit_index );
+			physical |= static_cast<underlying_type>( uvalue << bit_index );
 
 			if constexpr ( values_cross_boundaries )
 			{
@@ -200,8 +203,7 @@ namespace mclo::detail
 					const std::size_t remaining_bits = bit_width - bits_in_first;
 					next_physical &=
 						static_cast<underlying_type>( ~( ( underlying_type{ 1 } << remaining_bits ) - 1 ) );
-					next_physical |=
-						static_cast<underlying_type>( static_cast<underlying_type>( value ) >> bits_in_first );
+					next_physical |= static_cast<underlying_type>( uvalue >> bits_in_first );
 				}
 			}
 
@@ -226,7 +228,8 @@ namespace mclo::detail
 		/// @details When values do not cross physical boundaries, processes multiple values per
 		/// physical load with a fully-unrolled inner loop. Otherwise delegates to get().
 		/// @param func Callable invoked as func(value_type) for each element
-		template <std::invocable<value_type> Func>
+		template <typename Func>
+			requires std::invocable<Func&, value_type>
 		constexpr void for_each( Func func ) const noexcept( std::is_nothrow_invocable_v<Func&, value_type> )
 		{
 			if constexpr ( values_cross_boundaries )
@@ -267,8 +270,6 @@ namespace mclo::detail
 		/// @param value Value to fill with, only the lowest BitWidth bits are used
 		constexpr void fill( const value_type value ) noexcept
 		{
-			MCLO_DEBUG_ASSERT( value <= mask, "Value exceeds maximum for BitWidth" );
-
 			const size_type physical_size = as_derived().derived_physical_size();
 			if ( physical_size == 0 )
 			{
@@ -278,7 +279,7 @@ namespace mclo::detail
 			underlying_type* const data = as_derived().derived_data();
 
 			underlying_type pattern[ fill_pattern_length ]{};
-			const auto uvalue = static_cast<underlying_type>( value );
+			const auto uvalue = static_cast<underlying_type>( value & mask );
 
 			std::size_t bit_pos = 0;
 			for ( std::size_t i = 0; i < fill_values_per_pattern; ++i )

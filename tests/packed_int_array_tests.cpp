@@ -1,12 +1,41 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "consteval_check.hpp"
+
 #include "mclo/container/packed_int_array.hpp"
 #include "mclo/meta/type_list.hpp"
+
+#include <utility>
 
 namespace
 {
 	constexpr std::size_t test_size = 64;
+
+	template <typename T>
+	concept array_word = requires { typename mclo::packed_int_array<3, 4, T>; };
+
+	static_assert( !array_word<bool> && !array_word<const unsigned> && !array_word<volatile unsigned> );
+
+	struct lvalue_visitor
+	{
+		unsigned& sum;
+
+		void operator()( unsigned value ) & noexcept
+		{
+			sum += value;
+		}
+	};
+
+	struct rvalue_visitor
+	{
+		void operator()( unsigned ) &&;
+	};
+
+	template <typename F>
+	concept array_visitor = requires( mclo::packed_int_array<3, 4> a, F f ) { a.for_each( f ); };
+
+	static_assert( !array_visitor<rvalue_visitor> );
 
 	// clang-format off
 	using test_types = mclo::meta::type_list<
@@ -26,6 +55,37 @@ namespace
 		mclo::packed_int_array<32, test_size, std::uint32_t>
 	>;
 	// clang-format on
+}
+
+TEST_CASE( "packed_int_array, writing excess bits, truncates without affecting adjacent values", "[packed_int_array]" )
+{
+	constexpr auto check = [] {
+		mclo::packed_int_array<3, 6, std::uint8_t> a;
+		a.set( 0, 15 );
+		a.set( 2, 15 );
+		if ( a.get( 0 ) != 7 || a.get( 1 ) != 0 || a.get( 2 ) != 7 || a.get( 3 ) != 0 )
+		{
+			return false;
+		}
+		if ( a.exchange( 2, 8 ) != 7 || a.get( 2 ) != 0 || a.get( 3 ) != 0 )
+		{
+			return false;
+		}
+		a.fill( 8 );
+		return a == decltype( a ){};
+	};
+
+	CONSTEVAL_CHECK( check() );
+}
+
+TEST_CASE( "packed_int_array, for_each with lvalue-only visitor, visits each element", "[packed_int_array]" )
+{
+	const mclo::packed_int_array<3, 4> a{ 1, 2, 3, 4 };
+	unsigned sum = 0;
+
+	a.for_each( lvalue_visitor{ sum } );
+
+	CHECK( sum == 10 );
 }
 
 TEST_CASE( "packed_int_array max_value is correct", "[packed_int_array]" )
@@ -331,6 +391,13 @@ TEMPLATE_LIST_TEST_CASE( "packed_int_array, swap", "[packed_int_array]", test_ty
 	TestType b;
 	b.set( 0, static_cast<value_type>( 1 ) );
 
+	SECTION( "self swap preserves all values" )
+	{
+		const auto copy = b;
+		b.swap( b );
+		CHECK( b == copy );
+	}
+
 	SECTION( "member swap" )
 	{
 		a.swap( b );
@@ -357,20 +424,9 @@ TEMPLATE_LIST_TEST_CASE( "packed_int_array, initializer list", "[packed_int_arra
 	using value_type = typename TestType::value_type;
 	constexpr auto max_val = TestType::max_value;
 
-	std::initializer_list<value_type> init = [ & ] {
-		// Build a test_size-element init list matching test_size
-		static const auto values = [] {
-			std::array<value_type, test_size> arr{};
-			for ( std::size_t i = 0; i < test_size; ++i )
-			{
-				arr[ i ] = static_cast<value_type>( i % ( static_cast<std::size_t>( max_val ) + 1 ) );
-			}
-			return arr;
-		}();
-		return std::initializer_list<value_type>( values.data(), values.data() + values.size() );
-	}();
-
-	TestType arr( init );
+	const auto arr = []<std::size_t... I>( std::index_sequence<I...> ) {
+		return TestType{ static_cast<value_type>( I & max_val )... };
+	}( std::make_index_sequence<test_size>{} );
 
 	for ( std::size_t i = 0; i < test_size; ++i )
 	{

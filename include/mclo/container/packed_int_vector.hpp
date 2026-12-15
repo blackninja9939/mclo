@@ -3,24 +3,43 @@
 #include "mclo/container/detail/packed_int_base.hpp"
 
 #include <initializer_list>
+#include <memory>
 #include <ranges>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace mclo
 {
+	namespace detail
+	{
+		template <typename Container, typename Value>
+		struct packed_int_vector_allocator
+		{
+		};
+
+		template <typename Container, typename Value>
+			requires requires { typename Container::allocator_type; }
+		struct packed_int_vector_allocator<Container, Value>
+		{
+			using allocator_type =
+				typename std::allocator_traits<typename Container::allocator_type>::template rebind_alloc<Value>;
+		};
+	}
+
 	/// @brief A bit-packed integer vector storing virtual integers of a fixed bit width within physical storage
 	/// @details Stores M virtual objects of bit width BitWidth packed contiguously into P physical objects of type
 	/// UnderlyingType. Each virtual integer occupies exactly BitWidth bits and may span across physical element
 	/// boundaries. All access operations are O(1).
 	/// @tparam BitWidth Number of bits per virtual integer, must be in range [1, bits per UnderlyingType]
-	/// @tparam UnderlyingType Unsigned integer type used for physical storage
+	/// @tparam UnderlyingType Unqualified standard unsigned integer type used for physical storage
 	/// @tparam UnderlyingContainer Vector-like container of UnderlyingType used for storage
 	template <
 		std::size_t BitWidth,
-		std::unsigned_integral UnderlyingType = std::size_t,
+		detail::packed_int_word UnderlyingType = std::size_t,
 		std::ranges::contiguous_range UnderlyingContainer = std::vector<UnderlyingType>>
-	class packed_int_vector : public detail::packed_int_base<
+	class packed_int_vector : public detail::packed_int_vector_allocator<UnderlyingContainer, uint_least_t<BitWidth>>,
+							  public detail::packed_int_base<
 								  BitWidth,
 								  UnderlyingType,
 								  typename UnderlyingContainer::size_type,
@@ -32,6 +51,7 @@ namespace mclo
 			typename UnderlyingContainer::size_type,
 			packed_int_vector<BitWidth, UnderlyingType, UnderlyingContainer>>;
 		friend base;
+		using allocator_base = detail::packed_int_vector_allocator<UnderlyingContainer, typename base::value_type>;
 
 		static_assert(
 			std::is_same_v<UnderlyingType, typename UnderlyingContainer::value_type>,
@@ -51,16 +71,28 @@ namespace mclo
 		constexpr packed_int_vector() noexcept( std::is_nothrow_default_constructible_v<UnderlyingContainer> ) =
 			default;
 
+		/// @brief Construct an empty vector using the given allocator.
+		template <typename C = allocator_base>
+		constexpr explicit packed_int_vector( const typename C::allocator_type& alloc ) noexcept(
+			noexcept( UnderlyingContainer( typename UnderlyingContainer::allocator_type( alloc ) ) )
+		)
+			: m_container( typename UnderlyingContainer::allocator_type( alloc ) )
+		{
+		}
+
 		/// @brief Construct a packed_int_vector with the given number of zero-initialized virtual elements
 		/// @param size Number of virtual integers to store
 		constexpr explicit packed_int_vector( const size_type size )
-			: m_size( size )
 		{
-			if ( size > max_size() ) [[unlikely]]
-			{
-				throw std::length_error( "packed_int_vector size exceeds max_size" );
-			}
-			m_container.resize( base::required_physical_size( size ) );
+			resize( size );
+		}
+
+		/// @brief Construct a zero-initialized vector using the given allocator.
+		template <typename C = allocator_base>
+		constexpr explicit packed_int_vector( const size_type size, const typename C::allocator_type& alloc )
+			: packed_int_vector( alloc )
+		{
+			resize( size );
 		}
 
 		/// @brief Construct a packed_int_vector with the given number of virtual elements filled with a value
@@ -72,24 +104,123 @@ namespace mclo
 			this->fill( value );
 		}
 
+		/// @brief Construct a filled vector using the given allocator.
+		template <typename C = allocator_base>
+		constexpr packed_int_vector(
+			const size_type size, const value_type value, const typename C::allocator_type& alloc
+		)
+			: packed_int_vector( size, alloc )
+		{
+			this->fill( value );
+		}
+
 		/// @brief Construct a packed_int_vector from an initializer list of values
 		/// @param init List of values to store
 		constexpr packed_int_vector( const std::initializer_list<value_type> init )
-			: packed_int_vector( static_cast<size_type>( init.size() ) )
 		{
+			*this = init;
+		}
+
+		/// @brief Construct a vector from a list using the given allocator.
+		template <typename C = allocator_base>
+		constexpr packed_int_vector(
+			const std::initializer_list<value_type> init, const typename C::allocator_type& alloc
+		)
+			: packed_int_vector( alloc )
+		{
+			*this = init;
+		}
+
+		/// @brief Copy the vector using the underlying container's allocator selection.
+		constexpr packed_int_vector( const packed_int_vector& ) = default;
+
+		/// @brief Copy the vector using the given allocator.
+		template <typename C = allocator_base>
+		constexpr packed_int_vector( const packed_int_vector& other, const typename C::allocator_type& alloc )
+			: m_container( other.m_container, typename UnderlyingContainer::allocator_type( alloc ) )
+			, m_size( other.m_size )
+		{
+		}
+
+		/// @brief Move the vector, leaving the source empty.
+		constexpr packed_int_vector(
+			packed_int_vector&& other
+		) noexcept( std::is_nothrow_move_constructible_v<UnderlyingContainer> )
+			requires std::is_move_constructible_v<UnderlyingContainer>
+			: m_container( std::move( other.m_container ) )
+			, m_size( std::exchange( other.m_size, 0 ) )
+		{
+		}
+
+		/// @brief Move the vector using the given allocator, leaving the source empty.
+		template <typename C = allocator_base>
+		constexpr packed_int_vector( packed_int_vector&& other, const typename C::allocator_type& alloc ) noexcept(
+			noexcept( UnderlyingContainer(
+				std::move( other.m_container ), typename UnderlyingContainer::allocator_type( alloc )
+			) )
+		)
+			: m_container( std::move( other.m_container ), typename UnderlyingContainer::allocator_type( alloc ) )
+			, m_size( std::exchange( other.m_size, 0 ) )
+		{
+		}
+
+		/// @brief Copy the vector, leaving the destination empty if storage assignment throws.
+		constexpr packed_int_vector& operator=(
+			const packed_int_vector& other
+		) noexcept( std::is_nothrow_copy_assignable_v<UnderlyingContainer> )
+			requires std::is_copy_assignable_v<UnderlyingContainer>
+		{
+			if ( this != &other )
+			{
+				m_size = 0;
+				m_container = other.m_container;
+				m_size = other.m_size;
+			}
+			return *this;
+		}
+
+		/// @brief Move the vector, leaving the destination empty if storage assignment throws.
+		constexpr packed_int_vector& operator=(
+			packed_int_vector&& other
+		) noexcept( std::is_nothrow_move_assignable_v<UnderlyingContainer> )
+			requires std::is_move_assignable_v<UnderlyingContainer>
+		{
+			if ( this != &other )
+			{
+				m_size = 0;
+				m_container = std::move( other.m_container );
+				m_size = std::exchange( other.m_size, 0 );
+			}
+			return *this;
+		}
+
+		/// @brief Replace the values without changing the allocator.
+		constexpr packed_int_vector& operator=( const std::initializer_list<value_type> init )
+		{
+			if ( init.size() > max_size() ) [[unlikely]]
+			{
+				throw std::length_error( "packed_int_vector size exceeds max_size" );
+			}
+			resize( static_cast<size_type>( init.size() ) );
 			size_type i = 0;
 			for ( const auto value : init )
 			{
 				this->set( i++, value );
 			}
+			return *this;
+		}
+
+		/// @brief Get the allocator rebound to the logical value type.
+		[[nodiscard]] constexpr auto get_allocator() const noexcept
+			requires requires { typename allocator_base::allocator_type; }
+		{
+			return typename allocator_base::allocator_type( m_container.get_allocator() );
 		}
 
 		/// @brief Append a virtual integer to the end
-		/// @param value Value to append
+		/// @param value Value to append, only the lowest BitWidth bits are used
 		constexpr void push_back( const value_type value )
 		{
-			MCLO_DEBUG_ASSERT( value <= max_value, "Value exceeds maximum for BitWidth" );
-
 			if ( m_size >= max_size() ) [[unlikely]]
 			{
 				throw std::length_error( "packed_int_vector size exceeds max_size" );
@@ -107,7 +238,7 @@ namespace mclo
 				{
 					if ( current_size == 0 )
 					{
-						m_container.resize( needed );
+						m_container.resize( needed, underlying_type{ 0 } );
 					}
 					else
 					{
@@ -195,7 +326,7 @@ namespace mclo
 				const size_type needed_physical = base::required_physical_size( new_size );
 				if ( needed_physical > old_physical )
 				{
-					m_container.resize( needed_physical );
+					m_container.resize( needed_physical, underlying_type{ 0 } );
 				}
 				m_size = new_size;
 
@@ -241,7 +372,7 @@ namespace mclo
 				const size_type needed_physical = base::required_physical_size( new_size );
 				if ( needed_physical > m_container.size() )
 				{
-					m_container.resize( needed_physical );
+					m_container.resize( needed_physical, underlying_type{ 0 } );
 				}
 				m_size = new_size;
 				for ( size_type i = old_size; i < m_size; ++i )
@@ -268,8 +399,26 @@ namespace mclo
 			m_size = 0;
 		}
 
+		/// @brief Exchange contents with another vector.
+		/// @pre If allocators do not propagate on swap, they must compare equal.
 		constexpr void swap( packed_int_vector& other ) noexcept( std::is_nothrow_swappable_v<UnderlyingContainer> )
 		{
+			if ( this == &other )
+			{
+				return;
+			}
+
+			if constexpr ( requires { typename UnderlyingContainer::allocator_type; } )
+			{
+				using traits = std::allocator_traits<typename UnderlyingContainer::allocator_type>;
+				if constexpr ( !traits::propagate_on_container_swap::value && !traits::is_always_equal::value )
+				{
+					MCLO_DEBUG_ASSERT(
+						m_container.get_allocator() == other.m_container.get_allocator(),
+						"containers incompatible for swap"
+					);
+				}
+			}
 			using std::swap;
 			swap( m_container, other.m_container );
 			swap( m_size, other.m_size );

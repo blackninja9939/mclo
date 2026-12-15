@@ -4,6 +4,7 @@
 
 #include <array>
 #include <initializer_list>
+#include <limits>
 
 namespace mclo
 {
@@ -13,8 +14,8 @@ namespace mclo
 	/// boundaries. All access operations are O(1). Fully constexpr.
 	/// @tparam BitWidth Number of bits per virtual integer, must be in range [1, bits per UnderlyingType]
 	/// @tparam Size Number of virtual integers to store
-	/// @tparam UnderlyingType Unsigned integer type used for physical storage
-	template <std::size_t BitWidth, std::size_t Size, std::unsigned_integral UnderlyingType = std::size_t>
+	/// @tparam UnderlyingType Unqualified standard unsigned integer type used for physical storage
+	template <std::size_t BitWidth, std::size_t Size, detail::packed_int_word UnderlyingType = std::size_t>
 	class packed_int_array
 		: public detail::
 			  packed_int_base<BitWidth, UnderlyingType, std::size_t, packed_int_array<BitWidth, Size, UnderlyingType>>
@@ -55,6 +56,10 @@ namespace mclo
 
 		constexpr void swap( packed_int_array& other ) noexcept
 		{
+			if ( this == &other )
+			{
+				return;
+			}
 			using std::swap;
 			swap( m_storage, other.m_storage );
 		}
@@ -65,6 +70,9 @@ namespace mclo
 		}
 
 	private:
+		static_assert(
+			Size <= std::numeric_limits<size_type>::max() / BitWidth, "Packed array bit count overflows size_type"
+		);
 		static constexpr size_type physical_size = base::required_physical_size( Size );
 
 		// CRTP derived interface
