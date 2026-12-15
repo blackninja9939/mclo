@@ -1,6 +1,8 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_lifetime.hpp"
+
 #include "mclo/memory/intrusive_ptr.hpp"
 #include "mclo/memory/intrusive_ref_counter.hpp"
 #include "mclo/meta/type_list.hpp"
@@ -11,17 +13,9 @@ namespace
 	{
 		int m_data = 16;
 	};
-	struct deletion_tracker : mclo::intrusive_ref_counter<deletion_tracker>
+	struct deletion_tracker : mclo::intrusive_ref_counter<deletion_tracker>, test::destroy_tracker
 	{
-		deletion_tracker( bool& deleted ) noexcept
-			: m_deleted( deleted )
-		{
-		}
-		~deletion_tracker()
-		{
-			m_deleted = true;
-		}
-		bool& m_deleted;
+		using test::destroy_tracker::destroy_tracker;
 	};
 
 	template <typename T, typename U>

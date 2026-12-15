@@ -6,6 +6,9 @@
 
 #include "consteval_check.hpp"
 #include "fancy_pointer.hpp"
+#include "test_alignment.hpp"
+#include "test_allocators.hpp"
+#include "test_lifetime.hpp"
 
 #include "mclo/container/dense_slot_map.hpp"
 #include "mclo/meta/type_list.hpp"
@@ -30,7 +33,7 @@ struct Catch::StringMaker<mclo::slot_map_handle<T, TotalBits, GenerationBits>>
 namespace
 {
 	using test_map = mclo::dense_slot_map<std::string>;
-	using fancy_test_map = mclo::dense_slot_map<std::string, 32, 8, fancy_allocator<std::string>>;
+	using fancy_test_map = mclo::dense_slot_map<std::string, 32, 8, test::fancy_allocator<std::string>>;
 	using test_types = mclo::meta::type_list<test_map, fancy_test_map>;
 
 	template <bool Copyable>
@@ -151,31 +154,6 @@ namespace
 	};
 
 	using tracked_map = mclo::dense_slot_map<std::string, 32, 8, slot_allocator<std::string>>;
-
-	template <typename T>
-	struct narrow_allocator
-	{
-		using value_type = T;
-		using size_type = std::uint16_t;
-
-		narrow_allocator() = default;
-		template <typename U>
-		narrow_allocator( const narrow_allocator<U>& ) noexcept
-		{
-		}
-
-		bool operator==( const narrow_allocator& ) const noexcept = default;
-
-		T* allocate( const size_type count )
-		{
-			return std::allocator<T>{}.allocate( count );
-		}
-
-		void deallocate( T* ptr, const size_type count ) noexcept
-		{
-			std::allocator<T>{}.deallocate( ptr, count );
-		}
-	};
 
 	struct throwing_tester
 	{
@@ -795,7 +773,7 @@ TEST_CASE( "dense_slot_map with wrapped generation, stale handle, rejects unoccu
 TEST_CASE( "dense_slot_map with narrow allocator, combined allocation exceeds limit, rejects reserve", "[slot_map]" )
 {
 	using value_type = std::array<char, 1024>;
-	mclo::dense_slot_map<value_type, 32, 8, narrow_allocator<value_type>> map;
+	mclo::dense_slot_map<value_type, 32, 8, test::narrow_allocator<value_type>> map;
 
 	CHECK( map.max_size() < 256 );
 	CHECK_THROWS_AS( map.reserve( 256 ), std::length_error );
@@ -1022,76 +1000,49 @@ TEST_CASE( "dense_slot_map<uint8_t>, grow across capacities, aligns reverse map 
 
 TEST_CASE( "dense_slot_map with over-aligned fancy storage, grow and reserve, preserves both arrays", "[slot_map]" )
 {
-	struct alignas( 128 ) element
+	struct element : test::over_aligned<128>
 	{
 		explicit element( int i )
-			: values{ i }
 		{
+			m_values.front() = i;
 		}
 		element( element&& ) noexcept = default;
 		element& operator=( element&& ) noexcept = default;
-		std::array<int, 128 / sizeof( int )> values;
 	};
 
-	mclo::dense_slot_map<element, 32, 8, fancy_allocator<element>> map;
+	mclo::dense_slot_map<element, 32, 8, test::fancy_allocator<element>> map;
 	const auto first = map.emplace( 17 );
 	const auto second = map.emplace( 23 );
 	map.reserve( 33 );
 	map.erase( first );
 
-	CHECK( reinterpret_cast<std::uintptr_t>( map.data() ) % alignof( element ) == 0 );
+	CHECK( test::is_aligned_ptr( map.data(), alignof( element ) ) );
 	REQUIRE( map.lookup( second ) != nullptr );
 	CHECK( std::to_address( map.lookup( second ) ) == map.data() );
-	CHECK( map.lookup( second )->values.front() == 23 );
+	CHECK( map.lookup( second )->m_values.front() == 23 );
 	CHECK( map.get_handle( map.begin() ) == second );
 }
 
 TEST_CASE( "dense_slot_map of tracked objects, reserve and move assign, destroys all moved-from objects", "[slot_map]" )
 {
-	struct tracked
+	test::lifetime_counters counters;
 	{
-		int* live = nullptr;
-		explicit tracked( int& counter ) noexcept
-			: live( &counter )
-		{
-			++( *live );
-		}
-		tracked( tracked&& other ) noexcept
-			: live( other.live )
-		{
-			if ( live )
-			{
-				++( *live );
-			}
-		}
-		tracked& operator=( tracked&& ) noexcept = default;
-		~tracked()
-		{
-			if ( live )
-			{
-				--( *live );
-			}
-		}
-	};
-
-	int live_count = 0;
-	{
-		mclo::dense_slot_map<tracked> source;
-		mclo::dense_slot_map<tracked> destination;
+		mclo::dense_slot_map<test::tracked_object<false>> source;
+		mclo::dense_slot_map<test::tracked_object<false>> destination;
 		for ( int i = 0; i < 10; ++i )
 		{
-			( void )source.emplace( live_count );
+			( void )source.emplace( counters );
 		}
-		CHECK( live_count == 10 );
+		CHECK( counters.m_live == 10 );
 
 		source.reserve( 32 );
-		CHECK( live_count == 10 );
+		CHECK( counters.m_live == 10 );
 
-		( void )destination.emplace( live_count );
+		( void )destination.emplace( counters );
 		destination = std::move( source );
-		CHECK( live_count == 10 );
+		CHECK( counters.m_live == 10 );
 	}
-	CHECK( live_count == 0 );
+	CHECK( counters.m_live == 0 );
 }
 
 TEST_CASE( "narrow default-constructed slot_map_handle, is_null, evaluates true at compile time", "[slot_map]" )
@@ -1264,38 +1215,14 @@ TEST_CASE(
 	"pmr::dense_slot_map with failing destination resource, cross-allocator move, leaves source intact", "[slot_map]"
 )
 {
-	class toggle_fail_resource final : public std::pmr::memory_resource
-	{
-	public:
-		bool should_fail = false;
-
-	private:
-		void* do_allocate( const std::size_t bytes, const std::size_t alignment ) override
-		{
-			if ( should_fail )
-			{
-				throw std::bad_alloc();
-			}
-			return std::pmr::new_delete_resource()->allocate( bytes, alignment );
-		}
-		void do_deallocate( void* ptr, const std::size_t bytes, const std::size_t alignment ) override
-		{
-			std::pmr::new_delete_resource()->deallocate( ptr, bytes, alignment );
-		}
-		bool do_is_equal( const std::pmr::memory_resource& other ) const noexcept override
-		{
-			return this == &other;
-		}
-	};
-
 	std::pmr::monotonic_buffer_resource source_resource( 2048 );
 	mclo::pmr::dense_slot_map<int> source( &source_resource );
 	const auto h1 = source.insert( 42 );
 	const auto h2 = source.insert( 99 );
 
-	toggle_fail_resource dest_resource;
+	test::failing_memory_resource dest_resource;
 	mclo::pmr::dense_slot_map<int> dest( &dest_resource );
-	dest_resource.should_fail = true;
+	dest_resource.m_remaining = 0;
 
 	CHECK_THROWS_AS( ( dest = std::move( source ) ), std::bad_alloc );
 	CHECK( dest.empty() );

@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_types.hpp"
+
 #include "mclo/functional/function_ref.hpp"
 
 #include <memory>
@@ -31,16 +33,6 @@ namespace
 		int peek() const noexcept
 		{
 			return value;
-		}
-	};
-
-	struct multiplier
-	{
-		int factor;
-
-		int operator()( const int value ) const
-		{
-			return value * factor;
 		}
 	};
 
@@ -166,7 +158,7 @@ TEST_CASE(
 )
 {
 	// Given
-	const multiplier times_three{ 3 };
+	const test::multiplier times_three{ 3 };
 	const mclo::function_ref<int( int ) const> ref = times_three;
 
 	// When / Then
@@ -260,7 +252,7 @@ static_assert( std::is_trivially_copyable_v<mclo::function_ref<void() const noex
 static_assert( std::is_same_v<
 			   decltype( std::declval<mclo::function_ref<int( int )>&>() = &free_negate ),
 			   mclo::function_ref<int( int )>&> );
-static_assert( !std::is_assignable_v<mclo::function_ref<int( int )>&, multiplier> );
+static_assert( !std::is_assignable_v<mclo::function_ref<int( int )>&, test::multiplier> );
 
 TEST_CASE( "non-const function_ref, copy constructed, copies directly without double-wrapping", "[function_ref]" )
 {

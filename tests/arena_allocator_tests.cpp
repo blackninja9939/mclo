@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_alignment.hpp"
+
 #include "mclo/allocator/arena_allocator.hpp"
 
 #include <cstddef>
@@ -11,14 +13,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-namespace
-{
-	[[nodiscard]] bool is_aligned_ptr( const void* const ptr, const std::size_t alignment ) noexcept
-	{
-		return ( reinterpret_cast<std::uintptr_t>( ptr ) % alignment ) == 0;
-	}
-}
 
 TEST_CASE( "freshly constructed memory_arena, reset, remains usable", "[allocator][arena_allocator]" )
 {
@@ -152,7 +146,7 @@ TEST_CASE(
 		const std::size_t sz = align + 7;
 		auto* const ptr = static_cast<std::byte*>( arena.allocate( sz, align ) );
 		REQUIRE( ptr != nullptr );
-		CHECK( is_aligned_ptr( ptr, align ) );
+		CHECK( test::is_aligned_ptr( ptr, align ) );
 		std::memset( ptr, static_cast<int>( pattern ), sz );
 		blocks.push_back( { ptr, sz, pattern } );
 		pattern = static_cast<std::byte>( static_cast<unsigned>( pattern ) + 1 );

@@ -1,6 +1,8 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_allocators.hpp"
+
 #include "mclo/container/packed_int_vector.hpp"
 #include "mclo/container/small_vector.hpp"
 #include "mclo/meta/type_list.hpp"
@@ -29,52 +31,6 @@ namespace
 	};
 
 	static_assert( !implicit_size_allocator<pmr_vector> );
-
-	template <typename T>
-	struct nonzero_allocator : std::allocator<T>
-	{
-		using propagate_on_container_swap = std::true_type;
-		using propagate_on_container_move_assignment = std::true_type;
-		using is_always_equal = std::false_type;
-
-		int id;
-
-		explicit nonzero_allocator( const int id = 0 ) noexcept
-			: id( id )
-		{
-		}
-
-		template <typename U>
-		nonzero_allocator( const nonzero_allocator<U>& other ) noexcept
-			: id( other.id )
-		{
-		}
-
-		bool operator==( const nonzero_allocator& other ) const noexcept
-		{
-			return id == other.id;
-		}
-
-		void construct( unsigned* ptr )
-		{
-			std::construct_at( ptr, 42u );
-		}
-	};
-
-	struct narrow_storage : std::vector<std::uint8_t>
-	{
-		using size_type = std::uint8_t;
-
-		size_type max_size() const noexcept
-		{
-			return 255;
-		}
-
-		size_type size() const noexcept
-		{
-			return static_cast<size_type>( std::vector<std::uint8_t>::size() );
-		}
-	};
 
 	template <typename ContainerType>
 	struct test_wrapper
@@ -345,7 +301,7 @@ TEST_CASE(
 )
 {
 	const auto construct = []<std::size_t... I>( std::index_sequence<I...> ) {
-		return mclo::packed_int_vector<1, std::uint8_t, narrow_storage>{ ( I & 1 )... };
+		return mclo::packed_int_vector<1, std::uint8_t, test::narrow_storage>{ ( I & 1 )... };
 	};
 
 	CHECK_THROWS_AS( construct( std::make_index_sequence<256>{} ), std::length_error );
@@ -353,7 +309,7 @@ TEST_CASE(
 
 TEST_CASE( "packed_int_vector with nonzero default insertion, growth, zeroes new words", "[packed_int_vector]" )
 {
-	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, nonzero_allocator<unsigned>>>;
+	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, test::nonzero_allocator<unsigned>>>;
 	vec_type v( 1 );
 	CHECK( v.front() == 0 );
 
@@ -387,7 +343,7 @@ TEST_CASE( "packed_int_vector, nested PMR construction, uses the outer resource"
 
 TEST_CASE( "packed_int_vector, list assignment, retains a propagating allocator and storage", "[packed_int_vector]" )
 {
-	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, nonzero_allocator<unsigned>>>;
+	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, test::nonzero_allocator<unsigned>>>;
 	vec_type v( 20, 7, vec_type::allocator_type( 17 ) );
 	const auto* data = v.underlying().data();
 
@@ -400,7 +356,7 @@ TEST_CASE( "packed_int_vector, list assignment, retains a propagating allocator 
 
 TEST_CASE( "packed_int_vector, swap with propagating allocators, exchanges allocator state", "[packed_int_vector]" )
 {
-	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, nonzero_allocator<unsigned>>>;
+	using vec_type = mclo::packed_int_vector<5, unsigned, std::vector<unsigned, test::nonzero_allocator<unsigned>>>;
 	vec_type a( { 1, 2 }, vec_type::allocator_type( 17 ) );
 	vec_type b( 4, 7, vec_type::allocator_type( 23 ) );
 

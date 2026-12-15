@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fancy_pointer.hpp"
+#include "test_lifetime.hpp"
 
 #include "mclo/memory/polymorphic.hpp"
 
@@ -56,19 +57,9 @@ namespace
 		}
 	};
 
-	struct destroy_tracker : non_abstract
+	struct destroy_tracker : non_abstract, test::destroy_tracker
 	{
-		explicit destroy_tracker( bool& destroyed )
-			: m_destroyed( destroyed )
-		{
-		}
-
-		bool& m_destroyed;
-
-		~destroy_tracker()
-		{
-			m_destroyed = true;
-		}
+		using test::destroy_tracker::destroy_tracker;
 	};
 
 	using poly = mclo::polymorphic<abstract_base>;
@@ -247,7 +238,8 @@ TEST_CASE( "mclo::polymorphic destruction", "[polymorphic]" )
 	bool was_destroyed = false;
 
 	{
-		mclo::polymorphic<destroy_tracker> object{ destroy_tracker( was_destroyed ) };
+		mclo::polymorphic<abstract_base> object( std::in_place_type<destroy_tracker>, was_destroyed );
+		CHECK_FALSE( was_destroyed );
 	}
 
 	CHECK( was_destroyed );
@@ -310,8 +302,8 @@ TEST_CASE(
 	"polymorphic with fancy_allocator, construct copy move and destroy, works with fancy pointers", "[polymorphic]"
 )
 {
-	using fancy_poly = mclo::polymorphic<abstract_base, fancy_allocator<abstract_base>>;
-	static_assert( std::same_as<fancy_poly::pointer, fancy_pointer<abstract_base>> );
+	using fancy_poly = mclo::polymorphic<abstract_base, test::fancy_allocator<abstract_base>>;
+	static_assert( std::same_as<fancy_poly::pointer, test::fancy_pointer<abstract_base>> );
 
 	fancy_poly first( std::in_place_type<concrete>, 42 );
 	CHECK( first->get_value() == 42 );
@@ -333,7 +325,7 @@ TEST_CASE(
 
 TEST_CASE( "always-equal fancy allocator, move copy-only derived value, transfers ownership", "[polymorphic]" )
 {
-	using wrapper = mclo::polymorphic<abstract_base, fancy_allocator<abstract_base>>;
+	using wrapper = mclo::polymorphic<abstract_base, test::fancy_allocator<abstract_base>>;
 	wrapper source( std::in_place_type<allocator_moved>, 42 );
 	const auto original = source.operator->();
 

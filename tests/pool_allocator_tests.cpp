@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_alignment.hpp"
+
 #include "mclo/allocator/pool_allocator.hpp"
 
 #include <atomic>
@@ -13,19 +15,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-namespace
-{
-	struct alignas( 64 ) overaligned_type
-	{
-		std::byte data[ 64 ]{};
-	};
-
-	[[nodiscard]] bool is_aligned_ptr( const void* const ptr, const std::size_t alignment ) noexcept
-	{
-		return ( reinterpret_cast<std::uintptr_t>( ptr ) % alignment ) == 0;
-	}
-}
 
 TEST_CASE(
 	"memory_pool constructed with small chunk size and alignment, rounds up to pointer requirements",
@@ -45,16 +34,16 @@ TEST_CASE(
 	"[allocator][pool_allocator]"
 )
 {
-	mclo::typed_memory_pool<overaligned_type> pool( 4 );
+	mclo::typed_memory_pool<test::over_aligned<64>> pool( 4 );
 
-	void* const ptr = pool.allocate( sizeof( overaligned_type ), alignof( overaligned_type ) );
+	void* const ptr = pool.allocate( sizeof( test::over_aligned<64> ), alignof( test::over_aligned<64> ) );
 
 	CHECK( pool.chunk_count() == 4 );
-	CHECK( pool.chunk_alignment() >= alignof( overaligned_type ) );
-	CHECK( pool.chunk_size() >= sizeof( overaligned_type ) );
+	CHECK( pool.chunk_alignment() >= alignof( test::over_aligned<64> ) );
+	CHECK( pool.chunk_size() >= sizeof( test::over_aligned<64> ) );
 	REQUIRE( ptr != nullptr );
-	CHECK( is_aligned_ptr( ptr, alignof( overaligned_type ) ) );
-	pool.deallocate( ptr, sizeof( overaligned_type ), alignof( overaligned_type ) );
+	CHECK( test::is_aligned_ptr( ptr, alignof( test::over_aligned<64> ) ) );
+	pool.deallocate( ptr, sizeof( test::over_aligned<64> ), alignof( test::over_aligned<64> ) );
 }
 
 TEST_CASE( "zero-chunk memory_pool, allocate, throws std::bad_alloc", "[allocator][pool_allocator]" )
@@ -78,7 +67,7 @@ TEST_CASE(
 	{
 		auto* const p = static_cast<std::byte*>( pool.allocate( 32, 16 ) );
 		REQUIRE( p != nullptr );
-		CHECK( is_aligned_ptr( p, 16 ) );
+		CHECK( test::is_aligned_ptr( p, 16 ) );
 		std::memset( p, static_cast<int>( i + 1 ), 32 );
 		ptrs.push_back( p );
 	}

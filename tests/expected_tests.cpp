@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_types.hpp"
+
 #include "mclo/utility/expected.hpp"
 
 #include <concepts>
@@ -10,17 +12,6 @@
 #if !defined( __cpp_lib_expected ) || __cpp_lib_expected < 202211L
 namespace
 {
-	struct immovable
-	{
-		constexpr explicit immovable( const int value ) noexcept
-			: m_value( value )
-		{
-		}
-		immovable( const immovable& ) = delete;
-		immovable( immovable&& ) = delete;
-		int m_value;
-	};
-
 	struct copy_assign_only
 	{
 		copy_assign_only& operator=( const copy_assign_only& ) = default;
@@ -75,7 +66,7 @@ namespace
 
 static_assert( std::is_move_assignable_v<mclo::expected<copy_assign_only, int>> );
 static_assert( std::is_move_assignable_v<mclo::expected<void, copy_assign_only>> );
-static_assert( !std::is_constructible_v<mclo::expected<tag_value, immovable>, mclo::unexpect_t> );
+static_assert( !std::is_constructible_v<mclo::expected<tag_value, test::immovable_value>, mclo::unexpect_t> );
 static_assert( !has_equality<mclo::expected<int, int>, no_equality> );
 static_assert( has_equality<mclo::unexpected<int>, mclo::unexpected<no_equality>> );
 static_assert( !noexcept( std::declval<mclo::expected<conversion, int>&>().value_or( 1 ) ) );
@@ -221,9 +212,9 @@ TEST_CASE( "expected with comparable value only, compare to unexpected, uses val
 
 TEST_CASE( "expected and expected<void>, transform to immovable result, construct directly", "[utility][expected]" )
 {
-	constexpr auto make = []( const int value ) { return immovable( value ); };
+	constexpr auto make = []( const int value ) { return test::immovable_value( value ); };
 	constexpr auto value = mclo::expected<int, int>( 1 ).transform( make );
-	constexpr auto from_void = mclo::expected<void, int>().transform( [] { return immovable( 2 ); } );
+	constexpr auto from_void = mclo::expected<void, int>().transform( [] { return test::immovable_value( 2 ); } );
 	constexpr auto error = mclo::expected<int, int>( mclo::unexpect, 3 ).transform_error( make );
 	constexpr auto void_error = mclo::expected<void, int>( mclo::unexpect, 4 ).transform_error( make );
 

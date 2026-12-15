@@ -1,5 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_iterators.hpp"
+#include "test_types.hpp"
+
 #include "mclo/enum/enum_map.hpp"
 
 #include <array>
@@ -208,51 +211,19 @@ TEST_CASE( "enum_map of strings, variadic construct from string literals, suppor
 
 TEST_CASE( "non-const enum_map, direct copy construct, selects copy constructor over range constructor", "[enum_map]" )
 {
-	struct non_default
-	{
-		int value;
-		explicit non_default( int x ) noexcept
-			: value( x )
-		{
-		}
-	};
-	mclo::enum_map<test_enum, non_default> map{ 1, 2, 3, 4 };
+	mclo::enum_map<test_enum, test::non_default_constructible> map{ 1, 2, 3, 4 };
 
-	mclo::enum_map<test_enum, non_default> copy( map );
+	mclo::enum_map<test_enum, test::non_default_constructible> copy( map );
 
-	CHECK( copy[ test_enum::third ].value == 3 );
+	CHECK( copy[ test_enum::third ].m_value == 3 );
 }
 
 TEST_CASE( "enum_map, construct from pure single-pass input iterator, consumes range once", "[enum_map]" )
 {
-	struct single_pass_it
-	{
-		using difference_type = std::ptrdiff_t;
-		using value_type = int;
-		int* current = nullptr;
-		int operator*() const noexcept
-		{
-			return *current;
-		}
-		single_pass_it& operator++() noexcept
-		{
-			++current;
-			return *this;
-		}
-		void operator++( int ) noexcept
-		{
-			++current;
-		}
-		bool operator==( const single_pass_it& other ) const noexcept
-		{
-			return current == other.current;
-		}
-	};
-	static_assert( std::input_iterator<single_pass_it> && !std::forward_iterator<single_pass_it> );
 	std::array<int, 4> source{ 10, 20, 30, 40 };
 
 	const mclo::enum_map<test_enum, int> map(
-		single_pass_it{ source.data() }, single_pass_it{ source.data() + source.size() }
+		test::input_iterator<int>{ source.data() }, test::input_iterator<int>{ source.data() + source.size() }
 	);
 
 	CHECK( map[ test_enum::first ] == 10 );

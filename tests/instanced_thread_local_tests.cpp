@@ -2,6 +2,8 @@
 #include <catch2/matchers/catch_matchers_all.hpp>
 
 #include "fancy_pointer.hpp"
+#include "test_alignment.hpp"
+#include "test_allocators.hpp"
 
 #include "mclo/threading/instanced_thread_local.hpp"
 
@@ -22,11 +24,6 @@ using namespace Catch::Matchers;
 
 namespace
 {
-	struct alignas( 256 ) over_aligned
-	{
-		std::array<int, 256 / sizeof( int )> values{};
-	};
-
 	struct small_value
 	{
 		explicit small_value( int value ) noexcept
@@ -61,38 +58,6 @@ namespace
 		int i = 0;
 	};
 
-	class limited_use_resource final : public std::pmr::memory_resource
-	{
-	public:
-		explicit limited_use_resource( const std::size_t use_count ) noexcept
-			: m_use_count( use_count )
-		{
-		}
-
-	protected:
-		[[nodiscard]] void* do_allocate( const std::size_t size, const std::size_t alignment ) override
-		{
-			if ( m_use_count == 0 )
-			{
-				throw std::bad_alloc();
-			}
-			--m_use_count;
-			return std::pmr::new_delete_resource()->allocate( size, alignment );
-		}
-
-		void do_deallocate( void* const ptr, const std::size_t size, const std::size_t alignment ) override
-		{
-			std::pmr::new_delete_resource()->deallocate( ptr, size, alignment );
-		}
-
-		[[nodiscard]] bool do_is_equal( const std::pmr::memory_resource& other ) const noexcept override
-		{
-			return this == &other;
-		}
-
-	private:
-		std::size_t m_use_count = 0;
-	};
 }
 
 TEST_CASE( "instanced_thread_local get are unique across threads", "[instanced_thread_local]" )
@@ -133,7 +98,7 @@ TEST_CASE( "instanced_thread_local iterate over contains all threads", "[instanc
 
 TEST_CASE( "instanced_thread_local custom allocator", "[instanced_thread_local]" )
 {
-	limited_use_resource resource( 3 );
+	test::failing_memory_resource resource( 3 );
 	mclo::pmr::instanced_thread_local<int> object( &resource );
 	{
 		std::jthread a( [ & ] { object.get() = 1; } );
@@ -147,7 +112,7 @@ TEST_CASE( "instanced_thread_local custom allocator", "[instanced_thread_local]"
 
 TEST_CASE( "instanced_thread_local custom allocator throws strong exception guarantee", "[instanced_thread_local]" )
 {
-	limited_use_resource resource( 2 );
+	test::failing_memory_resource resource( 2 );
 	mclo::pmr::instanced_thread_local<int> object( &resource );
 	{
 		std::jthread a( [ & ] { object.get() = 1; } );
@@ -163,13 +128,13 @@ TEST_CASE( "instanced_thread_local custom allocator throws strong exception guar
 
 TEST_CASE( "instanced_thread_local with fancy pointers, get, preserves over-alignment", "[instanced_thread_local]" )
 {
-	mclo::instanced_thread_local<over_aligned, fancy_allocator<over_aligned>> object;
+	mclo::instanced_thread_local<test::over_aligned<256>, test::fancy_allocator<test::over_aligned<256>>> object;
 
 	auto& value = object.get();
-	value.values.front() = 42;
+	value.m_values.front() = 42;
 
-	CHECK( reinterpret_cast<std::uintptr_t>( std::addressof( value ) ) % alignof( over_aligned ) == 0 );
-	CHECK( object.begin()->values.front() == 42 );
+	CHECK( test::is_aligned_ptr( std::addressof( value ), alignof( test::over_aligned<256> ) ) );
+	CHECK( object.begin()->m_values.front() == 42 );
 }
 
 TEST_CASE( "PMR instanced_thread_local, construct a string, uses the supplied resource", "[instanced_thread_local]" )

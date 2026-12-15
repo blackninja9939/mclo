@@ -1,5 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_lifetime.hpp"
+#include "test_types.hpp"
+
 #include "mclo/memory/indirect.hpp"
 
 #include "mclo/allocator/arena_allocator.hpp"
@@ -10,35 +13,10 @@
 
 namespace
 {
-	struct destroy_tracker
-	{
-		bool& m_destroyed;
-
-		~destroy_tracker()
-		{
-			m_destroyed = true;
-		}
-	};
-
 	struct recursive_node
 	{
 		int value = 0;
 		std::optional<mclo::indirect<recursive_node>> next;
-	};
-
-	struct immovable_value
-	{
-		int value = 0;
-
-		explicit immovable_value( int v )
-			: value( v )
-		{
-		}
-
-		immovable_value( const immovable_value& ) = delete;
-		immovable_value& operator=( const immovable_value& ) = delete;
-		immovable_value( immovable_value&& ) = delete;
-		immovable_value& operator=( immovable_value&& ) = delete;
 	};
 
 	struct copy_only_value
@@ -57,17 +35,6 @@ namespace
 		copy_only_value& operator=( copy_only_value&& ) = delete;
 	};
 
-	struct less_only_value
-	{
-		int value = 0;
-
-		bool operator==( const less_only_value& other ) const = default;
-
-		bool operator<( const less_only_value& other ) const
-		{
-			return value < other.value;
-		}
-	};
 }
 
 TEST_CASE( "mclo::indirect default construction", "[indirect]" )
@@ -259,7 +226,8 @@ TEST_CASE( "mclo::indirect destruction", "[indirect]" )
 	bool was_destroyed = false;
 
 	{
-		mclo::indirect<destroy_tracker> object{ was_destroyed };
+		mclo::indirect<test::destroy_tracker> object{ was_destroyed };
+		CHECK_FALSE( was_destroyed );
 	}
 
 	CHECK( was_destroyed );
@@ -330,17 +298,17 @@ TEST_CASE( "move-only indirect, move construct and move assign, transfers owners
 
 TEST_CASE( "immovable indirect, move construct and move assign, transfers ownership", "[indirect]" )
 {
-	mclo::indirect<immovable_value> a( std::in_place, 42 );
-	const immovable_value* const original_addr = a.operator->();
-	mclo::indirect<immovable_value> b( std::move( a ) );
-	mclo::indirect<immovable_value> c( std::in_place, 99 );
+	mclo::indirect<test::immovable_value> a( std::in_place, 42 );
+	const test::immovable_value* const original_addr = a.operator->();
+	mclo::indirect<test::immovable_value> b( std::move( a ) );
+	mclo::indirect<test::immovable_value> c( std::in_place, 99 );
 
 	c = std::move( b );
 
 	CHECK( a.valueless_after_move() );
 	CHECK( b.valueless_after_move() );
 	CHECK( c.operator->() == original_addr );
-	CHECK( c->value == 42 );
+	CHECK( c->m_value == 42 );
 }
 
 TEST_CASE( "copy-only indirect, copy construct and copy assign, uses const copy and assigns in place", "[indirect]" )
@@ -378,16 +346,16 @@ TEST_CASE( "indirect value assignment, non-valueless and valueless, updates or c
 
 TEST_CASE( "indirect holding less-only type, three-way comparison, synthesizes weak ordering", "[indirect]" )
 {
-	const mclo::indirect<less_only_value> a( std::in_place, 1 );
-	const mclo::indirect<less_only_value> b( std::in_place, 2 );
-	mclo::indirect<less_only_value> moved_from( std::in_place, 3 );
-	const mclo::indirect<less_only_value> moved_to( std::move( moved_from ) );
+	const mclo::indirect<test::less_only_value> a( std::in_place, 1 );
+	const mclo::indirect<test::less_only_value> b( std::in_place, 2 );
+	mclo::indirect<test::less_only_value> moved_from( std::in_place, 3 );
+	const mclo::indirect<test::less_only_value> moved_to( std::move( moved_from ) );
 
 	CHECK( ( a <=> b ) == std::weak_ordering::less );
 	CHECK( ( b <=> a ) == std::weak_ordering::greater );
-	CHECK( ( a <=> less_only_value{ 1 } ) == std::weak_ordering::equivalent );
+	CHECK( ( a <=> test::less_only_value{ 1 } ) == std::weak_ordering::equivalent );
 	CHECK( ( moved_from <=> a ) == std::weak_ordering::less );
-	CHECK( ( moved_from <=> less_only_value{ 1 } ) == std::weak_ordering::less );
+	CHECK( ( moved_from <=> test::less_only_value{ 1 } ) == std::weak_ordering::less );
 	CHECK( ( moved_to <=> b ) == std::weak_ordering::greater );
 }
 

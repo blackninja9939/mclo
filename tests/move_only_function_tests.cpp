@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_types.hpp"
+
 #include "mclo/functional/move_only_function.hpp"
 
 #include <array>
@@ -11,16 +13,6 @@
 
 namespace
 {
-	struct multiplier
-	{
-		int factor;
-
-		int operator()( const int value ) const
-		{
-			return value * factor;
-		}
-	};
-
 	struct alignas( 64 ) heap_callable
 	{
 		int values[ 16 ]{ 42 };
@@ -173,7 +165,7 @@ TEST_CASE(
 )
 {
 	// Given
-	mclo::move_only_function<int( int )> function( std::in_place_type<multiplier>, 3 );
+	mclo::move_only_function<int( int )> function( std::in_place_type<test::multiplier>, 3 );
 
 	// When / Then
 	CHECK( function( 4 ) == 12 );
@@ -197,7 +189,7 @@ TEST_CASE(
 )
 {
 	// Given
-	const mclo::move_only_function<int( int ) const> function = multiplier{ 5 };
+	const mclo::move_only_function<int( int ) const> function = test::multiplier{ 5 };
 
 	// When / Then
 	CHECK( function( 6 ) == 30 );
@@ -315,19 +307,13 @@ TEST_CASE(
 	"immovable callable, in_place_type construct and move, invokes and transfers ownership", "[move_only_function]"
 )
 {
-	struct immovable
+	struct immovable : test::immovable_value
 	{
-		int value;
-		explicit immovable( const int v ) noexcept
-			: value( v )
-		{
-		}
-		immovable( const immovable& ) = delete;
-		immovable( immovable&& ) = delete;
+		using immovable_value::immovable_value;
 
 		int operator()() const noexcept
 		{
-			return value;
+			return m_value;
 		}
 	};
 	mclo::move_only_function<int() const noexcept> fn( std::in_place_type<immovable>, 88 );

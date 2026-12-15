@@ -1,6 +1,8 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_types.hpp"
+
 // Strong type headers
 #include "mclo/strong_type/arithmetic.hpp"
 #include "mclo/strong_type/bitwise.hpp"
@@ -281,32 +283,16 @@ TEST_CASE( "strong_type ordered compares relationally", "[strong_type]" )
 	CHECK( ordered_int{ 2 } != ordered_int{ 3 } );
 }
 
-namespace
-{
-	// A legacy value type providing only operator< and operator==, exercising the synth_three_way fallback path.
-	struct only_less_than
-	{
-		int value = 0;
-		[[nodiscard]] friend constexpr bool operator<( const only_less_than& lhs, const only_less_than& rhs ) noexcept
-		{
-			return lhs.value < rhs.value;
-		}
-		[[nodiscard]] friend constexpr bool operator==( const only_less_than& lhs, const only_less_than& rhs ) noexcept
-		{
-			return lhs.value == rhs.value;
-		}
-	};
-}
-
-using synth_ordered = mclo::strong_type::type<only_less_than, struct synth_ordered_tag, mclo::strong_type::ordered>;
+using synth_ordered =
+	mclo::strong_type::type<test::less_only_value, struct synth_ordered_tag, mclo::strong_type::ordered>;
 
 static_assert( std::three_way_comparable<synth_ordered> );
 static_assert( std::is_same_v<std::compare_three_way_result_t<synth_ordered>, std::weak_ordering> );
 
 TEST_CASE( "strong_type ordered synthesises ordering for less-than-only types", "[strong_type]" )
 {
-	const synth_ordered a{ only_less_than{ 1 } };
-	const synth_ordered b{ only_less_than{ 2 } };
+	const synth_ordered a{ test::less_only_value{ 1 } };
+	const synth_ordered b{ test::less_only_value{ 2 } };
 
 	CHECK( a < b );
 	CHECK( b > a );

@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fancy_pointer.hpp"
+#include "test_lifetime.hpp"
+#include "test_types.hpp"
 
 #include "mclo/memory/copy_on_write.hpp"
 #include "mclo/platform/warnings.hpp"
@@ -10,24 +12,6 @@
 #include <limits>
 #include <optional>
 #include <string>
-
-namespace
-{
-	struct destroy_tracker
-	{
-		bool* m_destroyed;
-
-		destroy_tracker( bool& destroyed )
-			: m_destroyed( &destroyed )
-		{
-		}
-
-		~destroy_tracker()
-		{
-			*m_destroyed = true;
-		}
-	};
-}
 
 // --- Construction ---
 
@@ -742,7 +726,7 @@ TEST_CASE( "unique copy_on_write, destroy, value is destroyed", "[copy_on_write]
 	bool destroyed = false;
 
 	{
-		mclo::copy_on_write<destroy_tracker> cow( destroyed );
+		mclo::copy_on_write<test::destroy_tracker> cow( destroyed );
 		CHECK_FALSE( destroyed );
 	}
 
@@ -754,9 +738,9 @@ TEST_CASE( "shared copy_on_write, destroy one, value not destroyed until last", 
 	bool destroyed = false;
 
 	{
-		mclo::copy_on_write<destroy_tracker> cow1( destroyed );
+		mclo::copy_on_write<test::destroy_tracker> cow1( destroyed );
 		{
-			mclo::copy_on_write<destroy_tracker> cow2( cow1 );
+			mclo::copy_on_write<test::destroy_tracker> cow2( cow1 );
 
 			CHECK( cow1.use_count() == 2 );
 			CHECK_FALSE( destroyed );
@@ -848,21 +832,11 @@ TEST_CASE(
 
 TEST_CASE( "copy_on_write holding less-only type, three-way comparison, synthesizes weak ordering", "[copy_on_write]" )
 {
-	struct less_only
-	{
-		int value = 0;
-		bool operator==( const less_only& ) const = default;
-		bool operator<( const less_only& other ) const noexcept
-		{
-			return value < other.value;
-		}
-	};
-
-	const mclo::copy_on_write<less_only> a( std::in_place, 1 );
-	const mclo::copy_on_write<less_only> b( std::in_place, 2 );
+	const mclo::copy_on_write<test::less_only_value> a( std::in_place, 1 );
+	const mclo::copy_on_write<test::less_only_value> b( std::in_place, 2 );
 
 	CHECK( ( a <=> b ) == std::weak_ordering::less );
-	CHECK( ( a <=> less_only{ 1 } ) == std::weak_ordering::equivalent );
+	CHECK( ( a <=> test::less_only_value{ 1 } ) == std::weak_ordering::equivalent );
 }
 
 TEST_CASE( "copy_on_write, modify with member function pointer, invokes via std::invoke", "[copy_on_write]" )
@@ -896,8 +870,8 @@ TEST_CASE(
 	"copy_on_write with fancy_allocator, share modify copy and move, works with fancy pointers", "[copy_on_write]"
 )
 {
-	using fancy_cow = mclo::copy_on_write<std::string, fancy_allocator<std::string>>;
-	static_assert( std::same_as<fancy_cow::const_pointer, fancy_pointer<const std::string>> );
+	using fancy_cow = mclo::copy_on_write<std::string, test::fancy_allocator<std::string>>;
+	static_assert( std::same_as<fancy_cow::const_pointer, test::fancy_pointer<const std::string>> );
 
 	fancy_cow first( std::string( "hello" ) );
 	const fancy_cow shared( first );

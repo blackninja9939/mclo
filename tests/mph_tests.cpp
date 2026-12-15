@@ -1,6 +1,8 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_types.hpp"
+
 #include "mclo/container/mph_map.hpp"
 #include "mclo/container/mph_set.hpp"
 #include "mclo/meta/type_aliases.hpp"
@@ -94,26 +96,17 @@ TEST_CASE(
 	"mph_map with non-default-constructible values and nullopt key, lookup via at and operator[], succeeds", "[mph]"
 )
 {
-	struct non_default_val
-	{
-		int x;
-		constexpr explicit non_default_val( int v ) noexcept
-			: x( v )
-		{
-		}
-	};
-
-	static constexpr mclo::mph_map<std::optional<int>, non_default_val, 4> map{ { {
-		{ std::nullopt, non_default_val{ 0 } },
-		{ 1, non_default_val{ 10 } },
-		{ 2, non_default_val{ 20 } },
-		{ 3, non_default_val{ 30 } },
+	static constexpr mclo::mph_map<std::optional<int>, test::non_default_constructible, 4> map{ { {
+		{ std::nullopt, test::non_default_constructible{ 0 } },
+		{ 1, test::non_default_constructible{ 10 } },
+		{ 2, test::non_default_constructible{ 20 } },
+		{ 3, test::non_default_constructible{ 30 } },
 	} } };
 
 	STATIC_CHECK_FALSE( map.empty() );
 	STATIC_CHECK( map.contains( std::nullopt ) );
-	STATIC_CHECK( map[ std::nullopt ].x == 0 );
-	STATIC_CHECK( map.at( 2 ).x == 20 );
+	STATIC_CHECK( map[ std::nullopt ].m_value == 0 );
+	STATIC_CHECK( map.at( 2 ).m_value == 20 );
 	CHECK_THROWS_AS( ( void )map.at( 99 ), std::out_of_range );
 }
 

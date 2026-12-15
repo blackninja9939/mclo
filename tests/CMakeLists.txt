@@ -3,6 +3,11 @@ find_package( Catch2 3 REQUIRED )
 add_executable( tests
 	"consteval_check.hpp"
 	"fancy_pointer.hpp"
+	"test_alignment.hpp"
+	"test_allocators.hpp"
+	"test_iterators.hpp"
+	"test_lifetime.hpp"
+	"test_types.hpp"
 	"array_tests.cpp"
 	"bit_tests.cpp"
 	"concepts_tests.cpp"

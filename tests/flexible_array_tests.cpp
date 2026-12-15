@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_alignment.hpp"
+#include "test_allocators.hpp"
+#include "test_lifetime.hpp"
+
 #include "mclo/memory/flexible_array.hpp"
-#include "mclo/platform/warnings.hpp"
 
 #include "mclo/allocator/arena_allocator.hpp"
 #include "mclo/container/span.hpp"
@@ -16,13 +19,10 @@
 
 namespace
 {
-	struct counters
+	// Default construction by the array cannot pass the counters to each element.
+	struct counters : test::lifetime_counters
 	{
-		int constructions = 0;
-		int destructions = 0;
-		int copies = 0;
-
-		static inline counters* current = nullptr;
+		static inline thread_local counters* current = nullptr;
 
 		counters()
 		{
@@ -35,55 +35,27 @@ namespace
 			current = nullptr;
 		}
 
-		void reset()
+		[[nodiscard]] static counters& active()
 		{
-			constructions = 0;
-			destructions = 0;
-			copies = 0;
+			MCLO_DEBUG_ASSERT( current, "No active counters instance" );
+			return *current;
 		}
 
 		counters( const counters& ) = delete;
 		counters& operator=( const counters& ) = delete;
 	};
 
-	struct tracked
+	struct tracked : test::tracked_object<>
 	{
 		int value = 0;
 
 		tracked()
+			: tracked_object( counters::active() )
 		{
-			MCLO_DEBUG_ASSERT( counters::current, "No active counters instance" );
-			++counters::current->constructions;
 		}
 
-		explicit tracked( const int v )
-			: value( v )
-		{
-			MCLO_DEBUG_ASSERT( counters::current, "No active counters instance" );
-			++counters::current->constructions;
-		}
-
-		tracked( const tracked& other )
-			: value( other.value )
-		{
-			MCLO_DEBUG_ASSERT( counters::current, "No active counters instance" );
-			++counters::current->constructions;
-			++counters::current->copies;
-		}
-
-		~tracked()
-		{
-			MCLO_DEBUG_ASSERT( counters::current, "No active counters instance" );
-			++counters::current->destructions;
-		}
+		tracked( const tracked& ) = default;
 	};
-
-	MCLO_DISABLE_WARNINGS( MCLO_WARNING_ALIGNMENT_PADDING )
-	struct alignas( 32 ) over_aligned
-	{
-		int value = 0;
-	};
-	MCLO_RESTORE_WARNINGS
 
 	struct throwing_elem
 	{
@@ -172,30 +144,6 @@ namespace
 		}
 	};
 
-	template <typename T>
-	struct narrow_allocator
-	{
-		using value_type = T;
-		using size_type = std::uint16_t;
-
-		narrow_allocator() = default;
-		template <typename U>
-		narrow_allocator( const narrow_allocator<U>& ) noexcept
-		{
-		}
-
-		bool operator==( const narrow_allocator& ) const noexcept = default;
-
-		T* allocate( size_type )
-		{
-			throw std::bad_alloc();
-		}
-
-		void deallocate( T*, size_type ) noexcept
-		{
-		}
-	};
-
 	struct allocator_only
 	{
 		using allocator_type = std::pmr::polymorphic_allocator<allocator_only>;
@@ -276,11 +224,11 @@ TEST_CASE( "flexible_array construction destroys on scope exit", "[flexible_arra
 	{
 		const mclo::flexible_array<tracked> arr( 3 );
 
-		CHECK( c.constructions == 3 );
-		CHECK( c.destructions == 0 );
+		CHECK( c.m_constructions == 3 );
+		CHECK( c.m_destructions == 0 );
 	}
 
-	CHECK( c.destructions == 3 );
+	CHECK( c.m_destructions == 3 );
 }
 
 // Allocator construction
@@ -400,7 +348,7 @@ TEST_CASE( "flexible_array copy construction with non trivial type", "[flexible_
 	REQUIRE( copy.size() == 2 );
 	CHECK( copy[ 0 ].value == 100 );
 	CHECK( copy[ 1 ].value == 200 );
-	CHECK( c.copies == 2 );
+	CHECK( c.m_copies == 2 );
 }
 
 // Copy assignment
@@ -448,8 +396,8 @@ TEST_CASE( "flexible_array copy assignment destroys old elements", "[flexible_ar
 
 	arr = other;
 
-	CHECK( c.destructions == 3 );
-	CHECK( c.copies == 1 );
+	CHECK( c.m_destructions == 3 );
+	CHECK( c.m_copies == 1 );
 }
 
 // Move construction
@@ -481,8 +429,8 @@ TEST_CASE( "flexible_array move construction does not copy elements", "[flexible
 
 	mclo::flexible_array<tracked> moved( std::move( original ) );
 
-	CHECK( c.constructions == 0 );
-	CHECK( c.copies == 0 );
+	CHECK( c.m_constructions == 0 );
+	CHECK( c.m_copies == 0 );
 }
 
 // Move assignment
@@ -517,8 +465,8 @@ TEST_CASE( "flexible_array move assignment destroys old elements", "[flexible_ar
 
 	arr = std::move( other );
 
-	CHECK( c.destructions == 3 );
-	CHECK( c.copies == 0 );
+	CHECK( c.m_destructions == 3 );
+	CHECK( c.m_copies == 0 );
 }
 
 TEST_CASE( "flexible_array move self assignment is safe", "[flexible_array]" )
@@ -603,10 +551,10 @@ TEST_CASE( "flexible_array swap with empty", "[flexible_array]" )
 
 TEST_CASE( "flexible_array over aligned type data is aligned", "[flexible_array]" )
 {
-	const mclo::flexible_array<over_aligned> arr( 4 );
+	const mclo::flexible_array<test::over_aligned<32>> arr( 4 );
 
 	REQUIRE( arr.data() != nullptr );
-	CHECK( reinterpret_cast<std::uintptr_t>( arr.data() ) % alignof( over_aligned ) == 0 );
+	CHECK( test::is_aligned_ptr( arr.data(), alignof( test::over_aligned<32> ) ) );
 }
 
 TEST_CASE( "flexible_array char type with size_t header is aligned", "[flexible_array]" )
@@ -632,7 +580,7 @@ TEST_CASE(
 	"flexible_array with a narrow allocator, excessive buffer count, rejects before allocation", "[flexible_array]"
 )
 {
-	using array = mclo::flexible_array<std::uint64_t, std::size_t, narrow_allocator<std::uint64_t>>;
+	using array = mclo::flexible_array<std::uint64_t, std::size_t, test::narrow_allocator<std::uint64_t, true>>;
 
 	CHECK_THROWS_AS( array( 65536 ), std::bad_array_new_length );
 }
@@ -767,7 +715,7 @@ TEST_CASE( "flexible_array iterator pair constructs elements", "[flexible_array]
 	CHECK( arr[ 0 ].value == 10 );
 	CHECK( arr[ 1 ].value == 20 );
 	CHECK( arr[ 2 ].value == 30 );
-	CHECK( c.copies == 3 );
+	CHECK( c.m_copies == 3 );
 }
 
 // Range construction
@@ -903,8 +851,8 @@ TEST_CASE( "flexible_array destructor destroys all elements", "[flexible_array]"
 		mclo::flexible_array<tracked> arr( 5 );
 	}
 
-	CHECK( c.constructions == 5 );
-	CHECK( c.destructions == 5 );
+	CHECK( c.m_constructions == 5 );
+	CHECK( c.m_destructions == 5 );
 }
 
 TEST_CASE( "flexible_array destructor on empty is safe", "[flexible_array]" )

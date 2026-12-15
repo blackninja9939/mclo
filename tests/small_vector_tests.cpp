@@ -2,6 +2,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
 
+#include "test_alignment.hpp"
+#include "test_iterators.hpp"
+#include "test_lifetime.hpp"
+
 #include "mclo/container/small_vector.hpp"
 #include "mclo/container/span.hpp"
 
@@ -1130,46 +1134,21 @@ TEST_CASE( "SmallVector_ByteElementMoveAssignExternal_TakesOwnership", "[small_v
 
 TEST_CASE( "small_vector of tracked objects, erase single element, destroys removed element", "[small_vector]" )
 {
-	int live = 0;
-	struct tracked
-	{
-		int* counter;
-		explicit tracked( int& c ) noexcept
-			: counter( &c )
-		{
-			++( *counter );
-		}
-		tracked( const tracked& other ) noexcept
-			: counter( other.counter )
-		{
-			++( *counter );
-		}
-		tracked( tracked&& other ) noexcept
-			: counter( other.counter )
-		{
-			++( *counter );
-		}
-		tracked& operator=( const tracked& ) noexcept = default;
-		tracked& operator=( tracked&& ) noexcept = default;
-		~tracked()
-		{
-			--( *counter );
-		}
-	};
+	test::lifetime_counters counters;
 
 	{
-		mclo::small_vector<tracked, 4> vec;
-		vec.emplace_back( live );
-		vec.emplace_back( live );
-		vec.emplace_back( live );
-		REQUIRE( live == 3 );
+		mclo::small_vector<test::tracked_object<>, 4> vec;
+		vec.emplace_back( counters );
+		vec.emplace_back( counters );
+		vec.emplace_back( counters );
+		REQUIRE( counters.m_live == 3 );
 
 		vec.erase( vec.begin() + 1 );
 
 		CHECK( vec.size() == 2 );
-		CHECK( live == 2 );
+		CHECK( counters.m_live == 2 );
 	}
-	CHECK( live == 0 );
+	CHECK( counters.m_live == 0 );
 }
 
 TEST_CASE(
@@ -1197,50 +1176,26 @@ TEST_CASE(
 	"small_vector, assign from larger pure input iterator range, replaces and appends all elements", "[small_vector]"
 )
 {
-	struct input_it
-	{
-		using difference_type = std::ptrdiff_t;
-		using value_type = int;
-		int current = 0;
-		int operator*() const noexcept
-		{
-			return current;
-		}
-		input_it& operator++() noexcept
-		{
-			++current;
-			return *this;
-		}
-		void operator++( int ) noexcept
-		{
-			++current;
-		}
-		bool operator==( const input_it& other ) const noexcept = default;
-	};
-	static_assert( std::input_iterator<input_it> && !std::forward_iterator<input_it> );
-
+	const std::array source{ 1, 2, 3, 4, 5, 6 };
 	mclo::small_vector<int, 4> vec{ 10, 20 };
 
-	vec.assign( input_it{ 1 }, input_it{ 7 } );
+	vec.assign(
+		test::input_iterator<int>{ source.data() }, test::input_iterator<int>{ source.data() + source.size() }
+	);
 
-	CHECK_THAT( vec, RangeEquals( { 1, 2, 3, 4, 5, 6 } ) );
+	CHECK_THAT( vec, RangeEquals( source ) );
 }
 
 TEST_CASE( "small_vector of overaligned type, grow onto heap, preserves alignment", "[small_vector]" )
 {
-	struct alignas( 64 ) aligned64
-	{
-		std::byte bytes[ 64 ]{};
-	};
-
-	mclo::small_vector<aligned64, 1> vec;
+	mclo::small_vector<test::over_aligned<64>, 1> vec;
 
 	for ( int i = 0; i < 6; ++i )
 	{
 		vec.emplace_back();
 	}
 
-	CHECK( ( reinterpret_cast<std::uintptr_t>( vec.data() ) % 64 ) == 0 );
+	CHECK( test::is_aligned_ptr( vec.data(), alignof( test::over_aligned<64> ) ) );
 }
 
 TEST_CASE( "small_vector, erase or assign away all elements, can reuse the storage", "[small_vector]" )
