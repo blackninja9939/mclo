@@ -9,6 +9,8 @@
 
 #include <array>
 #include <forward_list>
+#include <ranges>
+#include <scoped_allocator>
 #include <string>
 #include <vector>
 
@@ -126,11 +128,22 @@ namespace
 	template <typename T>
 	struct counting_destroy_allocator : std::allocator<T>
 	{
+		using propagate_on_container_copy_assignment = std::true_type;
+		using propagate_on_container_move_assignment = std::false_type;
+		using is_always_equal = std::false_type;
+
 		int* destroy_count = nullptr;
 
 		explicit counting_destroy_allocator( int& counter ) noexcept
 			: destroy_count( &counter )
 		{
+		}
+
+		counting_destroy_allocator( const counting_destroy_allocator& ) noexcept = default;
+		counting_destroy_allocator& operator=( const counting_destroy_allocator& ) noexcept = default;
+		counting_destroy_allocator& operator=( counting_destroy_allocator&& )
+		{
+			throw std::runtime_error( "unexpected allocator move assignment" );
 		}
 
 		template <typename U>
@@ -156,6 +169,70 @@ namespace
 		bool operator==( const counting_destroy_allocator<U>& other ) const noexcept
 		{
 			return destroy_count == other.destroy_count;
+		}
+	};
+
+	template <typename T>
+	struct narrow_allocator
+	{
+		using value_type = T;
+		using size_type = std::uint16_t;
+
+		narrow_allocator() = default;
+		template <typename U>
+		narrow_allocator( const narrow_allocator<U>& ) noexcept
+		{
+		}
+
+		bool operator==( const narrow_allocator& ) const noexcept = default;
+
+		T* allocate( size_type )
+		{
+			throw std::bad_alloc();
+		}
+
+		void deallocate( T*, size_type ) noexcept
+		{
+		}
+	};
+
+	struct allocator_only
+	{
+		using allocator_type = std::pmr::polymorphic_allocator<allocator_only>;
+		std::pmr::memory_resource* resource;
+		int value;
+
+		allocator_only( std::allocator_arg_t, allocator_type alloc, int v = 0 )
+			: resource( alloc.resource() )
+			, value( v )
+		{
+		}
+
+		allocator_only( const allocator_only& ) = delete;
+		allocator_only( const allocator_only& other, allocator_type alloc )
+			: allocator_only( std::allocator_arg, alloc, other.value )
+		{
+		}
+	};
+
+	struct proxy_equality
+	{
+		struct result
+		{
+			operator bool() const
+			{
+				throw std::runtime_error( "conversion failed" );
+			}
+		};
+
+		result operator==( const proxy_equality& ) const noexcept
+		{
+			return {};
+		}
+
+		bool operator!=( const proxy_equality& other ) const
+		{
+			return !( *this == other );
 		}
 	};
 }
@@ -551,6 +628,35 @@ TEST_CASE( "flexible_array with uint16_t size type", "[flexible_array]" )
 	CHECK( arr[ 0 ] == 42 );
 }
 
+TEST_CASE(
+	"flexible_array with a narrow allocator, excessive buffer count, rejects before allocation", "[flexible_array]"
+)
+{
+	using array = mclo::flexible_array<std::uint64_t, std::size_t, narrow_allocator<std::uint64_t>>;
+
+	CHECK_THROWS_AS( array( 65536 ), std::bad_array_new_length );
+}
+
+TEST_CASE( "flexible_array with oversized range, construct, rejects before narrowing", "[flexible_array]" )
+{
+	auto values = std::views::iota( std::uint64_t{ 0 } );
+	using difference = std::ranges::range_difference_t<decltype( values )>;
+
+	CHECK_THROWS_AS(
+		( mclo::flexible_array<std::uint64_t, std::uint8_t>( values.begin(), values.begin() + 257 ) ),
+		std::bad_array_new_length
+	);
+
+	if constexpr ( std::numeric_limits<difference>::digits > std::numeric_limits<std::size_t>::digits )
+	{
+		const auto count = static_cast<difference>( std::numeric_limits<std::size_t>::max() ) + 2;
+		const std::counted_iterator first( values.begin(), count );
+		CHECK_THROWS_AS(
+			mclo::flexible_array<std::uint64_t>( first, std::default_sentinel ), std::bad_array_new_length
+		);
+	}
+}
+
 // Non-trivial types
 
 TEST_CASE( "flexible_array with std::string", "[flexible_array]" )
@@ -910,7 +1016,90 @@ TEST_CASE(
 	CHECK( destroy_calls == 4 );
 }
 
+TEST_CASE( "flexible_array with custom destroy, construction throws, rolls back through allocator", "[flexible_array]" )
+{
+	using allocator = counting_destroy_allocator<throwing_elem>;
+	int destroyed = 0;
+	throwing_elem::remaining_before_throw = 2;
+
+	CHECK_THROWS_AS(
+		( mclo::flexible_array<throwing_elem, std::size_t, allocator>( 3, allocator( destroyed ) ) ), std::runtime_error
+	);
+
+	CHECK( destroyed == 2 );
+	CHECK( throwing_elem::live == 0 );
+}
+
+TEST_CASE( "flexible_array with copy propagation, copy assign, does not move assign allocator", "[flexible_array]" )
+{
+	using allocator = counting_destroy_allocator<int>;
+	using array = mclo::flexible_array<int, std::size_t, allocator>;
+	int source_destroyed = 0;
+	int target_destroyed = 0;
+	const array source( 2, 42, allocator( source_destroyed ) );
+	array target( 1, allocator( target_destroyed ) );
+
+	target = source;
+
+	CHECK( target == source );
+	CHECK( target.get_allocator().destroy_count == &source_destroyed );
+	CHECK( target_destroyed == 1 );
+}
+
+TEST_CASE( "flexible_array owning another array, move assign from child, keeps child allocation", "[flexible_array]" )
+{
+	struct node
+	{
+		std::unique_ptr<mclo::flexible_array<node>> children;
+	};
+	mclo::flexible_array<node> parent( 1 );
+	parent.front().children = std::make_unique<mclo::flexible_array<node>>( 2 );
+	const auto* data = parent.front().children->data();
+
+	parent = std::move( *parent.front().children );
+
+	CHECK( parent.data() == data );
+	CHECK( parent.size() == 2 );
+}
+
+TEST_CASE( "flexible_array with throwing equality conversion, compare, propagates exception", "[flexible_array]" )
+{
+	const mclo::flexible_array<proxy_equality> a( 1 ), b( 1 );
+
+	STATIC_CHECK_FALSE( noexcept( a == b ) );
+	CHECK_THROWS_AS( ( void )( a == b ), std::runtime_error );
+}
+
+TEST_CASE(
+	"flexible_array with allocator-only elements, construct and copy, passes destination allocator", "[flexible_array]"
+)
+{
+	std::pmr::monotonic_buffer_resource first, second;
+	const std::array values{ 12, 34 };
+	using array = mclo::pmr::flexible_array<allocator_only>;
+	const array source( values, &first );
+	array target( 1, &second );
+
+	CHECK( target.front().resource == &second );
+	const array copy( source, &second );
+	CHECK( copy.back().value == 34 );
+	CHECK( copy.back().resource == &second );
+	target = source;
+	CHECK( target.front().value == 12 );
+	CHECK( target.front().resource == &second );
+
+	using scoped = std::scoped_allocator_adaptor<std::allocator<allocator_only>, allocator_only::allocator_type>;
+	const scoped alloc( std::allocator<allocator_only>{}, &first );
+	const mclo::flexible_array<allocator_only, std::size_t, scoped> filled( 2, copy.front(), alloc );
+	CHECK( filled.back().resource == &first );
+	CHECK( filled.back().value == 12 );
+
+	const mclo::pmr::flexible_array<std::pair<allocator_only, int>> pairs( 1, &second );
+	CHECK( pairs.front().first.resource == &second );
+}
+
 static_assert( !std::is_copy_constructible_v<mclo::flexible_array<std::unique_ptr<int>>> );
+static_assert( !std::is_copy_constructible_v<mclo::pmr::flexible_array<std::unique_ptr<int>>> );
 static_assert( !std::is_copy_assignable_v<mclo::flexible_array<std::unique_ptr<int>>> );
 static_assert( std::is_move_constructible_v<mclo::flexible_array<std::unique_ptr<int>>> );
 static_assert( std::same_as<decltype( mclo::flexible_array<int, std::uint16_t>::max_size() ), std::uint16_t> );
