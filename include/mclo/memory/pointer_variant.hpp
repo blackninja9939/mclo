@@ -19,10 +19,12 @@ namespace mclo
 {
 	/// @brief A non-owning variant over pointers to one of several alternative types, stored in a single word.
 	/// @details Holds a pointer to exactly one of @p Ts at a time. The active alternative's index is packed into the
-	/// pointer's spare alignment bits via @ref tagged_ptr, so the whole variant is the size of a single pointer with
+	/// pointer's spare bits via @ref tagged_ptr, so the whole variant is the size of a single pointer with
 	/// no extra discriminant. The pointee is not owned; lifetime management is the caller's responsibility.
 	/// @tparam Ts The alternative pointee types. There must be at least one and few enough that the index fits in the
-	/// available tag bits.
+	/// available tag bits. Non-standard-layout alternatives contribute no alignment bits because a base subobject
+	/// can have weaker alignment than the complete object.
+	/// @pre Stored pointers must have the upper bits reserved by @ref tagged_ptr clear.
 	template <typename... Ts>
 	class pointer_variant
 	{
@@ -31,7 +33,11 @@ namespace mclo
 		static constexpr std::size_t size = sizeof...( Ts );
 
 	private:
-		using ptr_type = tagged_ptr<const void, std::uint8_t, std::min( { alignof( Ts )... } )>;
+		static constexpr std::size_t alignment =
+			std::min( { ( std::is_standard_layout_v<Ts> ? alignof( Ts ) : std::size_t{ 1 } )... } );
+		using erased_type = std::conditional_t<( std::is_volatile_v<Ts> || ... ), volatile void, void>;
+		using raw_type = std::conditional_t<( std::is_const_v<Ts> || ... ), const erased_type, erased_type>;
+		using ptr_type = tagged_ptr<raw_type, std::uint8_t, alignment>;
 
 		static_assert( size > 0, "Must have at least one alternative" );
 		static_assert(
@@ -64,11 +70,10 @@ namespace mclo
 		/// @brief Constructs holding @p ptr as the alternative at the explicit @p Index.
 		/// @param ptr The pointer to store; its type must match the alternative at @p Index.
 		template <typename T, std::size_t Index>
+			requires( Index < size && std::same_as<T, alternative_t<Index>> )
 		explicit pointer_variant( std::in_place_index_t<Index>, T* const ptr ) noexcept
 			: m_ptr( ptr, static_cast<std::uint8_t>( Index ) )
 		{
-			static_assert( Index < size, "Index out of range of alternatives" );
-			static_assert( std::is_same_v<T, alternative_t<Index>>, "Type at index is not type of the pointer" );
 		}
 
 		/// @brief Stores @p ptr, switching the active alternative to @p T.
@@ -123,13 +128,13 @@ namespace mclo
 			return static_cast<bool>( m_ptr );
 		}
 
-		/// @brief Returns the stored pointer as a raw @c void* without checking the active alternative.
-		[[nodiscard]] void* get_raw() noexcept
+		/// @brief Returns a void pointer retaining all cv-qualifiers present among the alternatives.
+		[[nodiscard]] raw_type* get_raw() noexcept
 		{
-			return const_cast<void*>( m_ptr.get() );
+			return m_ptr.get();
 		}
-		/// @brief Returns the stored pointer as a raw @c const void* without checking the active alternative.
-		[[nodiscard]] const void* get_raw() const noexcept
+		/// @brief Returns a const void pointer, also volatile if any alternative is volatile.
+		[[nodiscard]] const raw_type* get_raw() const noexcept
 		{
 			return m_ptr.get();
 		}
@@ -231,7 +236,7 @@ namespace mclo
 				( std::same_as<return_type, std::invoke_result_t<Func, Ts*>> && ... ),
 				"Visitor must return the same type for all alternatives"
 			);
-			using dispatch_fn = return_type ( * )( Func&&, const void* ) noexcept( is_nothrow );
+			using dispatch_fn = return_type ( * )( Func&&, const raw_type* ) noexcept( is_nothrow );
 			static constexpr std::array<dispatch_fn, size> func_table{
 				&dispatch<is_nothrow, return_type, Ts, Func>...
 			};
@@ -250,7 +255,7 @@ namespace mclo
 				( std::same_as<return_type, std::invoke_result_t<Func, const Ts*>> && ... ),
 				"Visitor must return the same type for all alternatives"
 			);
-			using dispatch_fn = return_type ( * )( Func&&, const void* ) noexcept( is_nothrow );
+			using dispatch_fn = return_type ( * )( Func&&, const raw_type* ) noexcept( is_nothrow );
 			static constexpr std::array<dispatch_fn, size> func_table{
 				&dispatch<is_nothrow, return_type, const Ts, Func>...
 			};
@@ -278,13 +283,13 @@ namespace mclo
 		friend struct std::hash<pointer_variant>;
 
 		template <typename T>
-		[[nodiscard]] static constexpr T* cast_to( const void* ptr ) noexcept
+		[[nodiscard]] static constexpr T* cast_to( const raw_type* ptr ) noexcept
 		{
-			return const_cast<T*>( static_cast<std::add_const_t<T>*>( ptr ) );
+			return const_cast<T*>( static_cast<std::add_cv_t<T>*>( ptr ) );
 		}
 
 		template <bool IsNothrow, typename Return, typename T, typename Func>
-		static constexpr Return dispatch( Func&& func, const void* const ptr ) noexcept( IsNothrow )
+		static constexpr Return dispatch( Func&& func, const raw_type* const ptr ) noexcept( IsNothrow )
 		{
 			return std::invoke( std::forward<Func>( func ), cast_to<T>( ptr ) );
 		}

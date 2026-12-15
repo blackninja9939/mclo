@@ -13,6 +13,37 @@ namespace
 	static_assert( std::is_same_v<test_variant::alternative_t<1>, bool> );
 	static_assert( std::is_same_v<test_variant::alternative_t<2>, float> );
 	static_assert( std::is_same_v<test_variant::alternative_t<3>, int> );
+
+	struct alignas( 16 ) virtual_base
+	{
+		char data[ 16 ];
+	};
+
+	struct first_base
+	{
+		virtual ~first_base() = default;
+	};
+
+	struct second_base : virtual virtual_base
+	{
+		virtual ~second_base() = default;
+	};
+
+	struct derived : first_base, second_base
+	{
+	};
+
+	using qualified_variant = mclo::pointer_variant<int, const int, volatile int>;
+	using volatile_variant = mclo::pointer_variant<int, volatile int>;
+	static_assert( std::is_same_v<decltype( std::declval<test_variant&>().get_raw() ), void*> );
+	static_assert(
+		std::is_same_v<decltype( std::declval<mclo::pointer_variant<int, const int>&>().get_raw() ), const void*>
+	);
+	static_assert( std::is_same_v<decltype( std::declval<volatile_variant&>().get_raw() ), volatile void*> );
+	static_assert(
+		std::is_same_v<decltype( std::declval<const volatile_variant&>().get_raw() ), const volatile void*>
+	);
+	static_assert( std::is_same_v<decltype( std::declval<qualified_variant&>().get_raw() ), const volatile void*> );
 }
 
 TEST_CASE( "default pointer_variant, is first variant nullptr", "[pointer_variant]" )
@@ -151,6 +182,41 @@ TEST_CASE(
 	CHECK( var.get_if<0>() == nullptr );
 }
 
+TEST_CASE( "pointer_variant with a virtual base, store a base subobject, preserves its address", "[pointer_variant]" )
+{
+	derived object{};
+	second_base* base = &object;
+
+	const mclo::pointer_variant<second_base> var( base );
+
+	CHECK( var.get<second_base>() == base );
+}
+
+TEST_CASE( "pointer_variant with mixed qualifiers, switch alternatives, preserves typed access", "[pointer_variant]" )
+{
+	volatile int input = 3;
+	const int fixed = 5;
+	int output = 0;
+	qualified_variant var( &input );
+
+	CHECK( var.get_raw() == &input );
+	CHECK( var.get_if<volatile int>() == &input );
+	var.visit( []( auto* ptr ) {
+		if constexpr ( std::same_as<decltype( ptr ), volatile int*> )
+		{
+			*ptr = 7;
+		}
+	} );
+	CHECK( input == 7 );
+	CHECK( std::as_const( var ).visit( []( auto* ptr ) { return *ptr; } ) == 7 );
+
+	var = &fixed;
+	CHECK( var.get<const int>() == &fixed );
+	var.emplace<0>( &output );
+	*var.get<int>() = 9;
+	CHECK( output == 9 );
+}
+
 TEST_CASE(
 	"pointer_variant with duplicate alternative types, emplace by index, activates requested index", "[pointer_variant]"
 )
@@ -186,3 +252,6 @@ namespace
 static_assert( !std::is_constructible_v<mclo::pointer_variant<int, int>, int*> );
 static_assert( !std::is_assignable_v<mclo::pointer_variant<int, int>&, int*> );
 static_assert( !can_type_emplace<mclo::pointer_variant<int, int>, int*> );
+static_assert( std::is_constructible_v<test_variant, std::in_place_index_t<3>, int*> );
+static_assert( !std::is_constructible_v<test_variant, std::in_place_index_t<0>, float*> );
+static_assert( !std::is_constructible_v<test_variant, std::in_place_index_t<4>, int*> );

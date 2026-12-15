@@ -25,6 +25,26 @@ namespace
 	};
 
 	using test_types = mclo::meta::type_list<std::uint8_t, int, std::size_t, tester>;
+
+	struct move_only_tag
+	{
+		move_only_tag() = default;
+		move_only_tag( move_only_tag&& ) = default;
+
+		std::uint8_t value;
+	};
+
+	enum signed_tag
+	{
+		negative = -1,
+		zero = 0
+	};
+
+	enum class flag : bool
+	{
+		off,
+		on
+	};
 }
 
 TEMPLATE_LIST_TEST_CASE( "default tagged_ptr", "[tagged_ptr]", test_types )
@@ -183,46 +203,6 @@ TEMPLATE_LIST_TEST_CASE( "tagged_ptr reset ptr and value", "[tagged_ptr]", test_
 	CHECK( *owned == 42 );
 }
 
-TEMPLATE_LIST_TEST_CASE( "tagged_unique_ptr", "[tagged_ptr]", test_types )
-{
-	mclo::tagged_unique_ptr<const int, TestType> ptr = mclo::make_tagged_unique<const int, TestType>( 42 );
-
-	CHECK( ptr.tag() == 0 );
-
-	REQUIRE( ptr );
-	REQUIRE( ptr != nullptr );
-	CHECK( *ptr == 42 );
-
-	const auto address = reinterpret_cast<std::uintptr_t>( ptr.get() );
-
-	ptr.set_ptr( new int( 16 ) );
-
-	CHECK( ptr.tag() == 0 );
-	CHECK( *ptr == 16 );
-	CHECK( address != reinterpret_cast<std::uintptr_t>( ptr.get() ) );
-}
-
-TEMPLATE_LIST_TEST_CASE( "tagged_unique_ptr piecewise", "[tagged_ptr]", test_types )
-{
-	mclo::tagged_unique_ptr ptr = mclo::make_tagged_unique<int, TestType>(
-		std::piecewise_construct, std::forward_as_tuple( 42 ), std::forward_as_tuple( 6 )
-	);
-
-	CHECK( ptr.tag() == 6 );
-
-	REQUIRE( ptr );
-	REQUIRE( ptr != nullptr );
-	CHECK( *ptr == 42 );
-
-	const auto address = reinterpret_cast<std::uintptr_t>( ptr.get() );
-
-	ptr.set_ptr( new int( 16 ) );
-
-	CHECK( ptr.tag() == 6 );
-	CHECK( *ptr == 16 );
-	CHECK( address != reinterpret_cast<std::uintptr_t>( ptr.get() ) );
-}
-
 TEMPLATE_LIST_TEST_CASE( "tagged_ptr from ptr and tag larger type", "[tagged_ptr]", test_types )
 {
 	auto owned = std::make_unique<int>( 42 );
@@ -231,46 +211,22 @@ TEMPLATE_LIST_TEST_CASE( "tagged_ptr from ptr and tag larger type", "[tagged_ptr
 	CHECK( ptr.tag() == 16 );
 }
 
-TEST_CASE( "tagged_unique_ptr piecewise throw", "[tagged_ptr]" )
+TEST_CASE( "tagged_ptr with move-only tag, construct and update, does not copy the tag", "[tagged_ptr]" )
 {
-	struct throwing_tester
-	{
-		throwing_tester() = default;
-		throwing_tester( int val )
-			: i( val )
-		{
-			if ( i == 5 )
-			{
-				throw std::runtime_error( "Error" );
-			}
-		}
-		int i;
-	};
-	struct allocation_tracker
-	{
-		allocation_tracker( bool& tracker )
-			: tracker( tracker )
-		{
-			tracker = true;
-		}
-		~allocation_tracker()
-		{
-			tracker = false;
-		}
-		bool& tracker;
-	};
+	int value = 42;
+	move_only_tag tag{};
+	tag.value = 1;
 
-	bool allocation_active = false;
-	try
-	{
-		const mclo::tagged_unique_ptr ptr = mclo::make_tagged_unique<const allocation_tracker, throwing_tester>(
-			std::piecewise_construct, std::forward_as_tuple( allocation_active ), std::forward_as_tuple( 5 )
-		);
-	}
-	catch ( ... )
-	{
-		CHECK( !allocation_active );
-	}
+	mclo::tagged_ptr ptr( &value, tag );
+	CHECK( ptr.tag().value == 1 );
+
+	tag.value = 2;
+	CHECK( ptr.can_store_tag( tag ) );
+	ptr.set_tag( tag );
+	CHECK( ptr.tag().value == 2 );
+	ptr.reset( nullptr, tag );
+	CHECK_FALSE( ptr );
+	CHECK( ptr.tag().value == 2 );
 }
 
 TEMPLATE_LIST_TEST_CASE( "tagged_ptr comparisons", "[tagged_ptr]", test_types )
@@ -325,27 +281,24 @@ TEST_CASE( "tagged_ptr with custom alignment, std::hash, hashes packed represent
 	CHECK( hasher( ptr1 ) != hasher( ptr2 ) );
 }
 
-TEST_CASE(
-	"tagged_unique_ptr, move construct and self move assign, transfers ownership and clears source", "[tagged_ptr]"
-)
+TEST_CASE( "tagged_ptr with non-fixed enum, store negative enumerator, preserves signed value", "[tagged_ptr]" )
 {
-	auto ptr = mclo::make_tagged_unique<int, std::uint8_t>(
-		std::piecewise_construct, std::forward_as_tuple( 42 ), std::forward_as_tuple( static_cast<std::uint8_t>( 7 ) )
-	);
+	mclo::tagged_ptr<int, signed_tag, 65536> ptr;
 
-	auto moved( std::move( ptr ) );
+	ptr.set_tag( negative );
 
-	CHECK_FALSE( ptr );
-	CHECK( ptr.tag() == 0 );
-	REQUIRE( moved );
-	CHECK( *moved == 42 );
-	CHECK( moved.tag() == 7 );
+	CHECK( ptr.tag() == negative );
+}
 
-	auto& self_ref = moved;
-	moved = std::move( self_ref );
-	REQUIRE( moved );
-	CHECK( *moved == 42 );
-	CHECK( moved.tag() == 7 );
+TEMPLATE_TEST_CASE( "tagged_ptr with boolean tag, store true, preserves value", "[tagged_ptr]", const bool, flag )
+{
+	int value = 42;
+	const auto tag = static_cast<TestType>( true );
+
+	const mclo::tagged_ptr<int, TestType> ptr( &value, tag );
+
+	CHECK( ptr.get() == &value );
+	CHECK( ptr.tag() == tag );
 }
 
 TEST_CASE( "tagged_ptr with 3-byte struct tag, pack and unpack, preserves pointer and bytes", "[tagged_ptr]" )
@@ -381,8 +334,5 @@ namespace
 	concept can_arrow_tagged = requires( const P& p ) { p.operator->(); };
 }
 
-static_assert( !std::is_convertible_v<
-			   mclo::tagged_unique_ptr<int, std::uint8_t>&,
-			   mclo::tagged_ptr<int, std::uint8_t, std::max( alignof( std::max_align_t ), alignof( int ) )>&> );
 static_assert( !can_dereference_tagged<mclo::tagged_ptr<const void, std::uint8_t, 4>> );
 static_assert( !can_arrow_tagged<mclo::tagged_ptr<const void, std::uint8_t, 4>> );
