@@ -1,10 +1,10 @@
 #pragma once
 
-#include "mclo/functional/nontype.hpp"
+#include "mclo/functional/constant_wrapper.hpp"
 
 #include <version>
 
-#if defined( __cpp_lib_function_ref ) && ( __cpp_lib_function_ref >= 202306L )
+#if defined( __cpp_lib_function_ref ) && ( __cpp_lib_function_ref >= 202604L )
 
 #include <functional>
 
@@ -38,25 +38,31 @@ namespace mclo::detail
 		void ( *fn )();
 	};
 
-	// Maps an unbound callable baked into a nontype_t to the deduced function_ref signature.
+	template <typename T>
+	inline constexpr bool is_constant_wrapper = false;
+
+	template <auto Value, typename T>
+	inline constexpr bool is_constant_wrapper<constant_wrapper<Value, T>> = true;
+
+	// Maps an unbound compile-time callable to the deduced function_ref signature.
 	template <typename Callable>
-	struct function_ref_nontype_signature;
+	struct function_ref_unbound_signature;
 
 	template <typename R, typename... Args>
-	struct function_ref_nontype_signature<R ( * )( Args... )>
+	struct function_ref_unbound_signature<R ( * )( Args... )>
 	{
 		using type = R( Args... );
 	};
 
 	template <typename R, typename... Args>
-	struct function_ref_nontype_signature<R ( * )( Args... ) noexcept>
+	struct function_ref_unbound_signature<R ( * )( Args... ) noexcept>
 	{
 		using type = R( Args... ) noexcept;
 	};
 
 #define MCLO_DETAIL_FUNCTION_REF_UNBOUND_MEMBER( CV, REF, PARAM_REF, NOEXCEPT_KW )                                     \
 	template <typename R, typename C, typename... Args>                                                                \
-	struct function_ref_nontype_signature<R ( C::* )( Args... ) CV REF NOEXCEPT_KW>                                    \
+	struct function_ref_unbound_signature<R ( C::* )( Args... ) CV REF NOEXCEPT_KW>                                    \
 	{                                                                                                                  \
 		using type = R( CV C PARAM_REF, Args... ) NOEXCEPT_KW;                                                         \
 	};
@@ -77,9 +83,9 @@ namespace mclo::detail
 #undef MCLO_DETAIL_FUNCTION_REF_UNBOUND_MEMBER
 
 	template <typename Callable>
-	using function_ref_nontype_signature_t = typename function_ref_nontype_signature<Callable>::type;
+	using function_ref_unbound_signature_t = typename function_ref_unbound_signature<Callable>::type;
 
-	// Maps the callable baked into a nontype_t (with a bound object of type Obj) to the call signature of the
+	// Maps a compile-time callable (with a bound object of type Obj) to the call signature of the
 	// resulting function_ref. Pointers to functions and member functions have the implicit object parameter stripped
 	// and any noexcept-specifier preserved; a pointer to member data yields R() where R is the type obtained by
 	// accessing the member through the bound object.
@@ -135,6 +141,9 @@ namespace mclo::detail
 	template <typename Derived, typename R, bool IsConst, bool IsNoexcept, typename... Args>
 	class function_ref_impl
 	{
+		template <typename, typename, bool, bool, typename...>
+		friend class function_ref_impl;
+
 		using storage = function_ref_storage;
 		using thunk_ptr =
 			std::conditional_t<IsNoexcept, R ( * )( storage, Args&&... ) noexcept, R ( * )( storage, Args&&... )>;
@@ -148,6 +157,13 @@ namespace mclo::detail
 
 		template <typename T>
 		using target_ref = std::conditional_t<IsConst, const T&, T&>;
+
+	protected:
+		template <typename T>
+		static constexpr bool is_convertible_from_specialization =
+			std::is_same_v<T, Derived> || std::is_same_v<T, function_ref<R( Args... ) const noexcept>>
+			|| ( !IsConst && std::is_same_v<T, function_ref<R( Args... ) noexcept>> )
+			|| ( !IsNoexcept && std::is_same_v<T, function_ref<R( Args... ) const>> );
 
 	public:
 		template <typename F>
@@ -171,8 +187,7 @@ namespace mclo::detail
 
 		template <typename F>
 			requires(
-				!std::is_same_v<std::remove_cvref_t<F>, Derived>
-				&& !detail::nontype_specialization<std::remove_cvref_t<F>>
+				!std::is_same_v<std::remove_cvref_t<F>, Derived> && !detail::is_constant_wrapper<std::remove_cvref_t<F>>
 				&& !std::is_member_pointer_v<std::remove_reference_t<F>>
 				&& !std::is_function_v<std::remove_reference_t<F>>
 				&& !(
@@ -181,28 +196,36 @@ namespace mclo::detail
 				)
 				&& is_invocable_using<target_ref<std::remove_reference_t<F>>>
 			)
-		function_ref_impl( F&& f ) noexcept
+		constexpr function_ref_impl( F&& f ) noexcept
 		{
 			using T = std::remove_reference_t<F>;
-			m_bound.obj = const_cast<void*>( static_cast<const void*>( std::addressof( f ) ) );
-			m_thunk = []( storage bound, Args&&... args ) noexcept( IsNoexcept ) -> R {
-				const auto target = static_cast<target_ptr<T>>( bound.obj );
-				if constexpr ( std::is_void_v<R> )
-				{
-					std::invoke( *target, std::forward<Args>( args )... );
-				}
-				else
-				{
-					return std::invoke( *target, std::forward<Args>( args )... );
-				}
-			};
+			if constexpr ( is_convertible_from_specialization<std::remove_cv_t<T>> )
+			{
+				m_bound = f.m_bound;
+				m_thunk = f.m_thunk;
+			}
+			else
+			{
+				m_bound.obj = const_cast<void*>( static_cast<const void*>( std::addressof( f ) ) );
+				m_thunk = []( storage bound, Args&&... args ) noexcept( IsNoexcept ) -> R {
+					const auto target = static_cast<target_ptr<T>>( bound.obj );
+					if constexpr ( std::is_void_v<R> )
+					{
+						std::invoke( *target, std::forward<Args>( args )... );
+					}
+					else
+					{
+						return std::invoke( *target, std::forward<Args>( args )... );
+					}
+				};
+			}
 		}
 
-		template <auto f>
-			requires( is_invocable_using<decltype( f )> )
-		function_ref_impl( nontype_t<f> ) noexcept
+		template <auto f, typename F>
+			requires( is_invocable_using<const F&> )
+		constexpr function_ref_impl( constant_wrapper<f, F> ) noexcept
 		{
-			using F = decltype( f );
+			using wrapper = constant_wrapper<f, F>;
 			if constexpr ( std::is_pointer_v<F> || std::is_member_pointer_v<F> )
 			{
 				static_assert( f != nullptr, "function_ref constructed from a null pointer" );
@@ -211,24 +234,24 @@ namespace mclo::detail
 			m_thunk = []( storage, Args&&... args ) noexcept( IsNoexcept ) -> R {
 				if constexpr ( std::is_void_v<R> )
 				{
-					std::invoke( f, std::forward<Args>( args )... );
+					std::invoke( wrapper::value, std::forward<Args>( args )... );
 				}
 				else
 				{
-					return std::invoke( f, std::forward<Args>( args )... );
+					return std::invoke( wrapper::value, std::forward<Args>( args )... );
 				}
 			};
 		}
 
-		template <auto f, typename U>
+		template <auto f, typename F, typename U>
 			requires(
 				!std::is_rvalue_reference_v<U &&> && !std::is_pointer_v<std::remove_reference_t<U>>
 				&& !std::is_same_v<std::remove_cvref_t<U>, Derived>
-				&& is_invocable_using<decltype( f ), target_ref<std::remove_reference_t<U>>>
+				&& is_invocable_using<const F&, target_ref<std::remove_reference_t<U>>>
 			)
-		function_ref_impl( nontype_t<f>, U&& obj ) noexcept
+		constexpr function_ref_impl( constant_wrapper<f, F>, U&& obj ) noexcept
 		{
-			using F = decltype( f );
+			using wrapper = constant_wrapper<f, F>;
 			using T = std::remove_reference_t<U>;
 			if constexpr ( std::is_pointer_v<F> || std::is_member_pointer_v<F> )
 			{
@@ -239,20 +262,20 @@ namespace mclo::detail
 				const auto target = static_cast<target_ptr<T>>( bound.obj );
 				if constexpr ( std::is_void_v<R> )
 				{
-					std::invoke( f, *target, std::forward<Args>( args )... );
+					std::invoke( wrapper::value, *target, std::forward<Args>( args )... );
 				}
 				else
 				{
-					return std::invoke( f, *target, std::forward<Args>( args )... );
+					return std::invoke( wrapper::value, *target, std::forward<Args>( args )... );
 				}
 			};
 		}
 
-		template <auto f, typename T>
-			requires( is_invocable_using<decltype( f ), target_ptr<T>> )
-		function_ref_impl( nontype_t<f>, T* obj ) noexcept
+		template <auto f, typename F, typename T>
+			requires( is_invocable_using<const F&, target_ptr<T>> )
+		constexpr function_ref_impl( constant_wrapper<f, F>, T* obj ) noexcept
 		{
-			using F = decltype( f );
+			using wrapper = constant_wrapper<f, F>;
 			if constexpr ( std::is_pointer_v<F> || std::is_member_pointer_v<F> )
 			{
 				static_assert( f != nullptr, "function_ref constructed from a null pointer" );
@@ -265,14 +288,17 @@ namespace mclo::detail
 			}
 			m_bound.obj = const_cast<void*>( static_cast<const void*>( obj ) );
 			m_thunk = []( storage bound, Args&&... args ) noexcept( IsNoexcept ) -> R {
-				const auto target = static_cast<target_ptr<T>>( bound.obj );
 				if constexpr ( std::is_void_v<R> )
 				{
-					std::invoke( f, target, std::forward<Args>( args )... );
+					std::invoke(
+						wrapper::value, static_cast<target_ptr<T>>( bound.obj ), std::forward<Args>( args )...
+					);
 				}
 				else
 				{
-					return std::invoke( f, target, std::forward<Args>( args )... );
+					return std::invoke(
+						wrapper::value, static_cast<target_ptr<T>>( bound.obj ), std::forward<Args>( args )...
+					);
 				}
 			};
 		}
@@ -307,8 +333,8 @@ namespace mclo::detail
 		constexpr function_ref& operator=( const function_ref& ) noexcept = default;                                   \
                                                                                                                        \
 		template <typename T>                                                                                          \
-			requires( !std::is_same_v<T, function_ref> && !std::is_pointer_v<T>                                        \
-					  && !detail::nontype_specialization<T> )                                                          \
+			requires( !base::template is_convertible_from_specialization<T> && !std::is_pointer_v<T>                   \
+					  && !detail::is_constant_wrapper<T> )                                                             \
 		function_ref& operator=( T ) = delete;                                                                         \
 	};
 
@@ -336,13 +362,13 @@ namespace mclo
 		requires std::is_function_v<F>
 	function_ref( F* ) -> function_ref<F>;
 
-	template <auto f>
-		requires requires { typename detail::function_ref_nontype_signature_t<decltype( f )>; }
-	function_ref( nontype_t<f> ) -> function_ref<detail::function_ref_nontype_signature_t<decltype( f )>>;
+	template <auto f, typename F>
+		requires requires { typename detail::function_ref_unbound_signature_t<F>; }
+	function_ref( constant_wrapper<f, F> ) -> function_ref<detail::function_ref_unbound_signature_t<F>>;
 
-	template <auto f, typename T>
-		requires requires { typename detail::function_ref_bound_signature_t<decltype( f ), T>; }
-	function_ref( nontype_t<f>, T&& ) -> function_ref<detail::function_ref_bound_signature_t<decltype( f ), T>>;
+	template <auto f, typename F, typename T>
+		requires requires { typename detail::function_ref_bound_signature_t<F, T>; }
+	function_ref( constant_wrapper<f, F>, T&& ) -> function_ref<detail::function_ref_bound_signature_t<F, T>>;
 }
 
 #endif

@@ -21,6 +21,19 @@ namespace
 		}
 	};
 
+	struct alignas( 64 ) heap_callable
+	{
+		int values[ 16 ]{ 42 };
+
+		static void* operator new( std::size_t ) = delete;
+		static void operator delete( void* ) = delete;
+
+		int operator()() const noexcept
+		{
+			return values[ 0 ];
+		}
+	};
+
 	struct sum_list
 	{
 		std::vector<int> values;
@@ -126,6 +139,32 @@ TEST_CASE( "non-empty move_only_function, when assigned nullptr, then it becomes
 
 	// Then
 	CHECK_FALSE( static_cast<bool>( function ) );
+}
+
+TEST_CASE( "move_only_function owning its source, move assign, transfers the nested target", "[move_only_function]" )
+{
+	using function = mclo::move_only_function<int()>;
+	auto owned = std::make_unique<function>( [] { return 42; } );
+	function* source = owned.get();
+	function destination = [ ptr = std::move( owned ) ] { return ( *ptr )(); };
+
+	destination = std::move( *source );
+
+	REQUIRE( destination != nullptr );
+	CHECK( destination() == 42 );
+}
+
+TEST_CASE(
+	"heap and inline move_only_function, swap, transfers both targets without class allocation", "[move_only_function]"
+)
+{
+	mclo::move_only_function<int()> heap( std::in_place_type<heap_callable> );
+	mclo::move_only_function<int()> small = [] { return 7; };
+
+	heap.swap( small );
+
+	CHECK( heap() == 7 );
+	CHECK( small() == 42 );
 }
 
 TEST_CASE(

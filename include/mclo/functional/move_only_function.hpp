@@ -48,6 +48,13 @@ namespace mclo::detail
 	{
 		void* heap = nullptr;
 		alignas( std::max_align_t ) std::byte buffer[ move_only_function_buffer_size ];
+
+		[[nodiscard]] void* activate_buffer() noexcept
+		{
+			// Start the array's lifetime before it provides storage for the target.
+			buffer[ 0 ] = std::byte{};
+			return buffer;
+		}
 	};
 
 	// A target is stored inline only when it fits the buffer and its move constructor cannot throw, so that moving a
@@ -82,7 +89,7 @@ namespace mclo::detail
 		if constexpr ( move_only_function_stored_inline<T> )
 		{
 			T* const from = move_only_function_target<T>( src );
-			::new ( static_cast<void*>( dst.buffer ) ) T( std::move( *from ) );
+			::new ( dst.activate_buffer() ) T( std::move( *from ) );
 			from->~T();
 		}
 		else
@@ -100,7 +107,7 @@ namespace mclo::detail
 		}
 		else
 		{
-			delete move_only_function_target<T>( self );
+			::delete move_only_function_target<T>( self );
 		}
 	}
 
@@ -117,30 +124,15 @@ namespace mclo::detail
 		move_only_function_base() = default;
 
 		move_only_function_base( move_only_function_base&& other ) noexcept
-			: m_vtable( other.m_vtable )
-			, m_call( other.m_call )
 		{
-			if ( m_vtable )
-			{
-				m_vtable->move( m_storage, other.m_storage );
-			}
-			other.m_vtable = nullptr;
-			other.m_call = nullptr;
+			move_from( other );
 		}
 
 		move_only_function_base& operator=( move_only_function_base&& other ) noexcept
 		{
 			if ( this != &other )
 			{
-				reset();
-				m_vtable = other.m_vtable;
-				m_call = other.m_call;
-				if ( m_vtable )
-				{
-					m_vtable->move( m_storage, other.m_storage );
-				}
-				other.m_vtable = nullptr;
-				other.m_call = nullptr;
+				move_only_function_base( std::move( other ) ).swap_impl( *this );
 			}
 			return *this;
 		}
@@ -161,11 +153,11 @@ namespace mclo::detail
 		{
 			if constexpr ( move_only_function_stored_inline<T> )
 			{
-				::new ( static_cast<void*>( m_storage.buffer ) ) T( std::forward<CtorArgs>( args )... );
+				::new ( m_storage.activate_buffer() ) T( std::forward<CtorArgs>( args )... );
 			}
 			else
 			{
-				m_storage.heap = new T( std::forward<CtorArgs>( args )... );
+				m_storage.heap = ::new T( std::forward<CtorArgs>( args )... );
 			}
 			m_vtable = &move_only_function_vtable_for<T>;
 			m_call = call;
@@ -187,8 +179,8 @@ namespace mclo::detail
 				return;
 			}
 			move_only_function_base tmp( std::move( other ) );
-			other = std::move( *this );
-			*this = std::move( tmp );
+			other.move_from( *this );
+			move_from( tmp );
 		}
 
 		[[nodiscard]] bool has_target() const noexcept
@@ -199,6 +191,17 @@ namespace mclo::detail
 		move_only_function_storage m_storage{};
 		const move_only_function_vtable* m_vtable = nullptr;
 		generic_fn m_call = nullptr;
+
+	private:
+		void move_from( move_only_function_base& other ) noexcept
+		{
+			m_vtable = std::exchange( other.m_vtable, nullptr );
+			m_call = std::exchange( other.m_call, nullptr );
+			if ( m_vtable )
+			{
+				m_vtable->move( m_storage, other.m_storage );
+			}
+		}
 	};
 
 	// Shared implementation of every move_only_function specialization. Derived (CRTP) ensures every specialization
