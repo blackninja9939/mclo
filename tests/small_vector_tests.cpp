@@ -6,8 +6,51 @@
 #include "mclo/container/span.hpp"
 
 #include <array>
+#include <ranges>
+#include <sstream>
 
 using namespace Catch::Matchers;
+
+namespace
+{
+	struct incomplete;
+	static_assert( requires( const mclo::small_vector_base<incomplete>& vec ) { vec.size(); } );
+
+	template <bool Explicit>
+	struct throwing_conversion
+	{
+		explicit( Explicit ) throwing_conversion( const int v )
+			: value( v )
+		{
+			if ( v == 9 )
+			{
+				throw std::invalid_argument( "Invalid value" );
+			}
+		}
+
+		int value;
+	};
+
+	struct throwing_move_only
+	{
+		explicit throwing_move_only( const int v ) noexcept
+			: value( v )
+		{
+		}
+		throwing_move_only( throwing_move_only&& other ) noexcept( false )
+			: value( std::exchange( other.value, -1 ) )
+		{
+		}
+		throwing_move_only& operator=( throwing_move_only&& ) = default;
+
+		int value;
+	};
+
+	using move_only_vector = mclo::small_vector<throwing_move_only, 1>;
+	static_assert( !std::is_copy_constructible_v<move_only_vector> );
+	static_assert( !std::is_copy_assignable_v<move_only_vector> );
+	static_assert( std::is_nothrow_move_assignable_v<mclo::small_vector<int, 4>> );
+}
 
 struct MoveFromTester
 {
@@ -70,6 +113,29 @@ TEST_CASE( "SmallVector_DefaultConstructed_IsEmpty", "[small_vector]" )
 
 	_expectVectorEmpty( vec );
 	CHECK( 4u == vec.capacity() );
+}
+
+TEST_CASE( "small_vector with deleted element move assignment, assign a brace list, copies directly", "[small_vector]" )
+{
+	struct element
+	{
+		element() = default;
+		element( const element& ) = default;
+		element( element&& ) = default;
+		element& operator=( const element& ) = default;
+		element& operator=( element&& ) = delete;
+		int value = 0;
+	};
+	mclo::small_vector<element, 2> vec( 1 );
+	element item;
+	item.value = 42;
+
+	auto& result = ( vec = { item, item } );
+
+	CHECK( &result == &vec );
+	REQUIRE( vec.size() == 2 );
+	CHECK( vec.front().value == 42 );
+	CHECK( vec.back().value == 42 );
 }
 
 TEST_CASE( "SmallVector_CopyAssignment_IsCorrect", "[small_vector]" )
@@ -153,6 +219,25 @@ TEST_CASE( "SmallVector_ConstructorInitializerList_IsCorrect", "[small_vector]" 
 
 	CHECK( 5u == vec.size() );
 	CHECK_THAT( vec, RangeEquals( ( std::array{ 4, 9, 10, 16, 1 } ) ) );
+}
+
+TEST_CASE( "small_vector, range distance exceeds size_t, rejects before narrowing", "[small_vector]" )
+{
+	const auto it = std::views::iota( std::uint64_t{ 0 } ).begin();
+	using difference_type = std::iter_difference_t<decltype( it )>;
+	if constexpr ( std::numeric_limits<difference_type>::digits > std::numeric_limits<std::size_t>::digits )
+	{
+		const auto count = static_cast<difference_type>( std::numeric_limits<std::size_t>::max() ) + 1;
+		const std::counted_iterator first{ it, count };
+		const std::counted_iterator last{ it, difference_type{ 0 } };
+		using vector = mclo::small_vector<std::uint64_t, 2>;
+		vector vec{ 1, 2 };
+
+		CHECK_THROWS_AS( vector( first, last ), std::length_error );
+		CHECK_THROWS_AS( vec.assign( first, last ), std::length_error );
+		CHECK_THROWS_AS( vec.insert( vec.begin(), first, last ), std::length_error );
+		CHECK_THAT( vec, RangeEquals( { 1u, 2u } ) );
+	}
 }
 
 TEST_CASE( "SmallVector_ConstructorIterators_IsCorrect", "[small_vector]" )
@@ -451,6 +536,19 @@ TEST_CASE( "SmallVector_EmplaceOneAtStart_HasObjects", "[small_vector]" )
 	CHECK( vec.begin() == it );
 }
 
+TEST_CASE( "small_vector with spare capacity, emplace at end, bypasses overloaded address-of", "[small_vector]" )
+{
+	struct element
+	{
+		element* operator&() = delete;
+	};
+	mclo::small_vector<element, 2> vec;
+
+	const auto it = vec.emplace( vec.end() );
+
+	CHECK( it == vec.begin() );
+}
+
 TEST_CASE( "SmallVector_EmplaceOneAtEndReallocate_HasObjects", "[small_vector]" )
 {
 	mclo::small_vector<int, 4> vec{ 1, 2, 3, 4 };
@@ -646,6 +744,86 @@ TEST_CASE( "SmallVector_InsertInputIteratorValidRange_HasObjects", "[small_vecto
 	CHECK( 7u == vec.size() );
 	CHECK_THAT( vec, RangeEquals( ( std::array{ 1, 23, 45, 99, 13, 5, 4 } ) ) );
 	CHECK( vec.begin() == it );
+}
+
+TEST_CASE(
+	"small_vector, single-pass insertion runs out of memory after overflow, preserves storage", "[small_vector]"
+)
+{
+	struct element
+	{
+		explicit element( const int v )
+			: value( v )
+		{
+			if ( value == 4 )
+			{
+				throw std::bad_alloc();
+			}
+		}
+		int value;
+	};
+	mclo::small_vector<element, 2> vec;
+	vec.emplace_back( 1 );
+	const auto original = vec.data();
+	std::istringstream stream( "2 3 4" );
+	using iterator = std::istream_iterator<int>;
+
+	CHECK_THROWS_AS( vec.insert( vec.begin(), iterator{ stream }, iterator{} ), std::bad_alloc );
+
+	CHECK( vec.data() == original );
+	CHECK( vec.capacity() == 2 );
+	REQUIRE( vec.size() == 1 );
+	CHECK( vec.front().value == 1 );
+}
+
+TEST_CASE(
+	"small_vector, insert forward range with explicit conversion, constructs and moves values", "[small_vector]"
+)
+{
+	mclo::small_vector<MoveFromTester, 6> vec;
+	vec.emplace_back( 3 );
+	vec.emplace_back( 5 );
+	const std::array source{ 1, 2, 4 };
+
+	vec.insert( vec.begin(), source.begin(), source.begin() + 1 );
+	vec.insert( vec.begin() + 1, source.begin() + 1, source.begin() + 2 );
+	vec.insert( vec.begin() + 3, source.begin() + 2, source.end() );
+
+	REQUIRE( vec.size() == 5 );
+	for ( int i = 0; i < 5; ++i )
+	{
+		CHECK( vec[ i ].mValue == i + 1 );
+	}
+}
+
+TEMPLATE_TEST_CASE(
+	"small_vector with spare capacity, forward range conversion throws, preserves original sequence",
+	"[small_vector]",
+	throwing_conversion<true>,
+	throwing_conversion<false>
+)
+{
+	mclo::small_vector<TestType, 4> vec;
+	vec.emplace_back( 1 );
+	vec.emplace_back( 2 );
+	const auto original = vec.data();
+	std::array source{ 3, 9 };
+
+	CHECK_THROWS_AS( vec.insert( vec.begin(), source.begin(), source.end() ), std::invalid_argument );
+
+	CHECK( vec.data() == original );
+	REQUIRE( vec.size() == 2 );
+	CHECK( vec[ 0 ].value == 1 );
+	CHECK( vec[ 1 ].value == 2 );
+
+	source[ 1 ] = 4;
+	const auto pos = vec.insert( vec.begin() + 1, source.begin(), source.end() );
+	CHECK( pos == original + 1 );
+	REQUIRE( vec.size() == 4 );
+	CHECK( vec[ 0 ].value == 1 );
+	CHECK( vec[ 1 ].value == 3 );
+	CHECK( vec[ 2 ].value == 4 );
+	CHECK( vec[ 3 ].value == 2 );
 }
 
 TEST_CASE( "SmallVector_InsertInitializerListAtEndReallocates_HasObjects", "[small_vector]" )
@@ -1065,6 +1243,95 @@ TEST_CASE( "small_vector of overaligned type, grow onto heap, preserves alignmen
 	CHECK( ( reinterpret_cast<std::uintptr_t>( vec.data() ) % 64 ) == 0 );
 }
 
+TEST_CASE( "small_vector, erase or assign away all elements, can reuse the storage", "[small_vector]" )
+{
+	mclo::small_vector<std::string, 2> vec{ "a", "b" };
+
+	SECTION( "erase full range" )
+	{
+		const auto it = vec.erase( vec.begin(), vec.end() );
+		CHECK( it == vec.end() );
+	}
+	SECTION( "assign empty input range" )
+	{
+		using iterator = std::istream_iterator<std::string>;
+		vec.assign( iterator{}, iterator{} );
+	}
+
+	CHECK( vec.empty() );
+	vec.emplace_back( "c" );
+	CHECK( vec.front() == "c" );
+}
+
+TEST_CASE( "small_vector of non-swappable elements, assign single-pass range, replaces and appends", "[small_vector]" )
+{
+	struct element
+	{
+		explicit element( const int v ) noexcept
+			: value( v )
+		{
+		}
+		element( element&& ) = default;
+		element& operator=( element&& ) = delete;
+		element& operator=( const int v ) noexcept
+		{
+			value = v;
+			return *this;
+		}
+		int value;
+	};
+	mclo::small_vector<element, 1> vec;
+	vec.emplace_back( 0 );
+	std::istringstream stream( "1 2" );
+	using iterator = std::istream_iterator<int>;
+
+	vec.assign( iterator{ stream }, iterator{} );
+
+	REQUIRE( vec.size() == 2 );
+	CHECK( vec[ 0 ].value == 1 );
+	CHECK( vec[ 1 ].value == 2 );
+}
+
+TEST_CASE( "small_vector, relocate with deleted mutable copy, uses const copy", "[small_vector]" )
+{
+	struct element
+	{
+		explicit element( const int v ) noexcept
+			: value( v )
+		{
+		}
+		element( element& ) = delete;
+		element( const element& ) = default;
+		element( element&& other ) noexcept( false )
+			: value( other.value )
+		{
+		}
+		int value;
+	};
+	mclo::small_vector<element, 1> vec;
+	vec.emplace_back( 42 );
+
+	vec.reserve( 3 );
+	vec.shrink_to_fit();
+	vec.emplace_back( 12 );
+
+	REQUIRE( vec.size() == 2 );
+	CHECK( vec[ 0 ].value == 42 );
+	CHECK( vec[ 1 ].value == 12 );
+}
+
+TEST_CASE( "nested small_vector of throwing move-only elements, grow outer vector, preserves values", "[small_vector]" )
+{
+	mclo::small_vector<move_only_vector, 1> vec;
+	vec.emplace_back().emplace_back( 42 );
+
+	vec.emplace_back();
+
+	REQUIRE( vec.size() == 2 );
+	REQUIRE( vec.front().size() == 1 );
+	CHECK( vec.front().front().value == 42 );
+}
+
 TEST_CASE( "two small_vectors of move-only elements with different sizes, swap, exchanges contents", "[small_vector]" )
 {
 	mclo::small_vector<std::unique_ptr<int>, 4> first;
@@ -1227,6 +1494,25 @@ TEST_CASE(
 	CHECK( moved[ 0 ].value == 7 );
 	CHECK( moved[ 1 ].value == 8 );
 	CHECK( to_move.empty() );
+}
+
+TEST_CASE(
+	"small_vector with undersized heap storage, move assign from inline, reuses inline buffer", "[small_vector]"
+)
+{
+	mclo::small_vector<int, 4> dest{ 1 };
+	const auto inline_data = dest.data();
+	dest.reserve( 10 );
+	static_cast<mclo::small_vector_base<int>&>( dest ).shrink_to_fit();
+	REQUIRE( dest.capacity() == 1 );
+	mclo::small_vector<int, 4> src{ 2, 3, 4 };
+
+	dest = std::move( src );
+
+	CHECK( dest.data() == inline_data );
+	CHECK( dest.capacity() == 4 );
+	CHECK_THAT( dest, RangeEquals( { 2, 3, 4 } ) );
+	CHECK( src.empty() );
 }
 
 TEST_CASE(
