@@ -6,6 +6,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 
@@ -34,12 +35,17 @@ namespace mclo
 			using is_transparent = int;
 		};
 
+		inline constexpr std::uint32_t fnva1_offset_basis_32 = 2166136261u;
+		inline constexpr std::uint32_t fnva1_prime_32 = 16777619u;
+		inline constexpr std::uint64_t fnva1_offset_basis_64 = 14695981039346656037ull;
+		inline constexpr std::uint64_t fnva1_prime_64 = 1099511628211ull;
+
 #if defined( MCLO_ARCH_64BIT )
-		inline constexpr std::size_t fnva1_offset_basis = 14695981039346656037ull;
-		inline constexpr std::size_t fnva1_prime = 1099511628211ull;
+		inline constexpr std::size_t fnva1_offset_basis = fnva1_offset_basis_64;
+		inline constexpr std::size_t fnva1_prime = fnva1_prime_64;
 #else
-		inline constexpr std::size_t fnva1_offset_basis = 2166136261u;
-		inline constexpr std::size_t fnva1_prime = 16777619u;
+		inline constexpr std::size_t fnva1_offset_basis = fnva1_offset_basis_32;
+		inline constexpr std::size_t fnva1_prime = fnva1_prime_32;
 #endif
 	}
 

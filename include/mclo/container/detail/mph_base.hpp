@@ -1,9 +1,8 @@
 #pragma once
 
+#include "mclo/container/mph_hash.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/attributes.hpp"
-#include "mclo/platform/cpp_feature_compat.hpp"
-#include "mclo/utility/constexpr_hash.hpp"
 #include "mclo/utility/detail/nontrivial_dummy_type.hpp"
 
 #include <algorithm>
@@ -17,71 +16,8 @@
 #include <limits>
 #include <memory>
 #include <numeric>
-#include <optional>
-#include <string_view>
 #include <type_traits>
 #include <utility>
-
-namespace mclo
-{
-	/// @brief Customisation point providing a constexpr, salted hash for keys of a minimal perfect hash container.
-	/// @details The hash takes a key and a salt and must be a simple, fully @c constexpr operation that still yields a
-	/// good spread of entropy, since it is evaluated repeatedly at compile time while building the perfect hash.
-	/// Specialise @c mph_hash for custom key types. Specialisations are provided for integral and enum types, types
-	/// convertible to @c std::string_view, and @c std::optional.
-	/// @tparam T The key type to hash.
-	template <typename T>
-	struct mph_hash;
-
-	template <typename T>
-		requires( std::is_integral_v<T> || std::is_enum_v<T> )
-	struct mph_hash<T>
-	{
-		MCLO_STATIC_CALL_OPERATOR constexpr std::size_t operator()(
-			const T& value, const std::size_t salt
-		) MCLO_CONST_CALL_OPERATOR noexcept
-		{
-			std::size_t key = salt ^ static_cast<std::size_t>( value );
-			key = ( ~key ) + ( key << 21 );
-			key = key ^ ( key >> 24 );
-			key = ( key + ( key << 3 ) ) + ( key << 8 );
-			key = key ^ ( key >> 14 );
-			key = ( key + ( key << 2 ) ) + ( key << 4 );
-			key = key ^ ( key >> 28 );
-			key = key + ( key << 31 );
-			return key;
-		}
-	};
-
-	template <typename T>
-		requires( std::convertible_to<T, std::string_view> )
-	struct mph_hash<T>
-	{
-		MCLO_STATIC_CALL_OPERATOR constexpr std::size_t operator()(
-			const T& value, const std::size_t salt
-		) MCLO_CONST_CALL_OPERATOR noexcept
-		{
-			const std::string_view view( value );
-			return mclo::constexpr_hash( view.data(), view.size(), salt );
-		}
-	};
-
-	template <typename T>
-	struct mph_hash<std::optional<T>>
-	{
-		MCLO_STATIC_CALL_OPERATOR constexpr std::size_t operator()(
-			const std::optional<T>& value, const std::size_t salt
-		) MCLO_CONST_CALL_OPERATOR noexcept
-		{
-			if ( value )
-			{
-				return mph_hash<T>()( *value, salt );
-			}
-			// Affine salt mix prevents std::nullopt from colliding with any engaged value (e.g. 0) across all salts.
-			return mph_hash<std::size_t>()( 0, salt * static_cast<std::size_t>( 0x9e3779b9u ) + 1 );
-		}
-	};
-}
 
 namespace mclo::detail
 {
@@ -106,7 +42,7 @@ namespace mclo::detail
 		typename GetKey,
 		std::size_t Size,
 		bool MutableValues>
-	class MCLO_EMPTY_BASES mph_base : private Hash, private KeyEquals, private GetKey
+	class mph_base
 	{
 	private:
 		static_assert( Size > 0, "Minimal perfect hash container must have Size > 0" );
@@ -319,10 +255,16 @@ namespace mclo::detail
 			}
 		};
 
+		static constexpr bool is_nothrow_hash =
+			std::is_nothrow_invocable_r_v<std::size_t, const Hash&, const Key&, const std::size_t&>;
+		static constexpr bool is_nothrow_equals = noexcept( static_cast<bool>(
+			std::declval<const KeyEquals&>()( std::declval<const Key&>(), std::declval<const Key&>() )
+		) );
+		static constexpr bool is_nothrow_get_key =
+			std::is_nothrow_invocable_r_v<const Key&, const GetKey&, const StoredValue&>;
+
 	protected:
-		static constexpr bool is_nothrow_lookup = std::is_nothrow_invocable_v<const Hash&, const Key&, std::size_t>
-			&& std::is_nothrow_invocable_v<const KeyEquals&, const Key&, const Key&>
-			&& std::is_nothrow_invocable_v<const GetKey&, const StoredValue&>;
+		static constexpr bool is_nothrow_lookup = is_nothrow_hash && is_nothrow_equals && is_nothrow_get_key;
 
 	public:
 		using key_type = Key;
@@ -380,15 +322,20 @@ namespace mclo::detail
 			guard.constructed = 0;
 		}
 
-		constexpr mph_base( const mph_base& ) noexcept
+		constexpr mph_base( const mph_base& )
 			requires std::is_trivially_copy_constructible_v<StoredValue>
 		= default;
 
-		constexpr mph_base( const mph_base& other ) noexcept( std::is_nothrow_copy_constructible_v<StoredValue> )
-			requires( std::copy_constructible<StoredValue> && !std::is_trivially_copy_constructible_v<StoredValue> )
-			: Hash( other )
-			, KeyEquals( other )
-			, GetKey( other )
+		constexpr mph_base( const mph_base& other ) noexcept(
+			std::is_nothrow_copy_constructible_v<StoredValue> && std::is_nothrow_copy_constructible_v<Hash>
+			&& std::is_nothrow_copy_constructible_v<KeyEquals> && std::is_nothrow_copy_constructible_v<GetKey>
+		)
+			requires( std::copy_constructible<StoredValue> && !std::is_trivially_copy_constructible_v<StoredValue>
+					  && std::is_copy_constructible_v<Hash> && std::is_copy_constructible_v<KeyEquals>
+					  && std::is_copy_constructible_v<GetKey> )
+			: m_hash( other.m_hash )
+			, m_key_equals( other.m_key_equals )
+			, m_get_key( other.m_get_key )
 			, m_salts( other.m_salts )
 		{
 			construction_guard guard{ m_storage, 0 };
@@ -400,15 +347,20 @@ namespace mclo::detail
 			guard.constructed = 0;
 		}
 
-		constexpr mph_base( mph_base&& ) noexcept
+		constexpr mph_base( mph_base&& )
 			requires std::is_trivially_move_constructible_v<StoredValue>
 		= default;
 
-		constexpr mph_base( mph_base&& other ) noexcept( std::is_nothrow_move_constructible_v<StoredValue> )
-			requires( std::move_constructible<StoredValue> && !std::is_trivially_move_constructible_v<StoredValue> )
-			: Hash( std::move( other ) )
-			, KeyEquals( std::move( other ) )
-			, GetKey( std::move( other ) )
+		constexpr mph_base( mph_base&& other ) noexcept(
+			std::is_nothrow_move_constructible_v<StoredValue> && std::is_nothrow_move_constructible_v<Hash>
+			&& std::is_nothrow_move_constructible_v<KeyEquals> && std::is_nothrow_move_constructible_v<GetKey>
+		)
+			requires( std::move_constructible<StoredValue> && !std::is_trivially_move_constructible_v<StoredValue>
+					  && std::is_move_constructible_v<Hash> && std::is_move_constructible_v<KeyEquals>
+					  && std::is_move_constructible_v<GetKey> )
+			: m_hash( std::move( other.m_hash ) )
+			, m_key_equals( std::move( other.m_key_equals ) )
+			, m_get_key( std::move( other.m_get_key ) )
 			, m_salts( other.m_salts )
 		{
 			construction_guard guard{ m_storage, 0 };
@@ -546,9 +498,7 @@ namespace mclo::detail
 		/// compare the key at that slot, since a key not in the set will still map to some slot.
 		/// @param key The key to locate.
 		/// @return The slot index @p key hashes to.
-		[[nodiscard]] constexpr size_type find_data_index(
-			const key_type& key
-		) const noexcept( std::is_nothrow_invocable_v<const Hash&, const Key&, std::size_t> )
+		[[nodiscard]] constexpr size_type find_data_index( const key_type& key ) const noexcept( is_nothrow_hash )
 		{
 			const std::size_t salt_index = hash( key, primary_salt ) % Size;
 			const std::int32_t salt_value = m_salts[ salt_index ];
@@ -557,27 +507,23 @@ namespace mclo::detail
 		}
 
 		/// @brief Hashes @p key with @p salt using the @p Hash functor.
-		[[nodiscard]] constexpr std::size_t hash(
-			const Key& key, const std::size_t salt
-		) const noexcept( std::is_nothrow_invocable_v<const Hash&, const Key&, std::size_t> )
+		[[nodiscard]] constexpr std::size_t hash( const Key& key, const std::size_t salt ) const noexcept(
+			is_nothrow_hash
+		)
 		{
-			return static_cast<const Hash&>( *this )( key, salt );
+			return m_hash( key, salt );
 		}
 
 		/// @brief Compares @p lhs and @p rhs for equality using the @p KeyEquals functor.
-		[[nodiscard]] constexpr bool equals(
-			const Key& lhs, const Key& rhs
-		) const noexcept( std::is_nothrow_invocable_v<const KeyEquals&, const Key&, const Key&> )
+		[[nodiscard]] constexpr bool equals( const Key& lhs, const Key& rhs ) const noexcept( is_nothrow_equals )
 		{
-			return static_cast<bool>( static_cast<const KeyEquals&>( *this )( lhs, rhs ) );
+			return static_cast<bool>( m_key_equals( lhs, rhs ) );
 		}
 
 		/// @brief Extracts the key from a stored @p value using the @p GetKey functor.
-		[[nodiscard]] constexpr const Key& get_key(
-			const StoredValue& value
-		) const noexcept( std::is_nothrow_invocable_v<const GetKey&, const StoredValue&> )
+		[[nodiscard]] constexpr const Key& get_key( const StoredValue& value ) const noexcept( is_nothrow_get_key )
 		{
-			return static_cast<const GetKey&>( *this )( value );
+			return m_get_key( value );
 		}
 
 	private:
@@ -700,6 +646,9 @@ namespace mclo::detail
 			return slot_data_index;
 		}
 
+		MCLO_NO_UNIQUE_ADDRESS Hash m_hash{};
+		MCLO_NO_UNIQUE_ADDRESS KeyEquals m_key_equals{};
+		MCLO_NO_UNIQUE_ADDRESS GetKey m_get_key{};
 		storage_array m_storage{};
 		sized_array<std::int32_t> m_salts{};
 	};

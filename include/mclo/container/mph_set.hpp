@@ -3,6 +3,7 @@
 #include "mclo/container/detail/mph_base.hpp"
 
 #include <functional>
+#include <type_traits>
 
 namespace mclo
 {
@@ -13,7 +14,7 @@ namespace mclo
 	/// @warning Building the perfect hash is a fairly heavy compile-time computation (repeatedly searching for salts).
 	/// It is constant-evaluation capable but can noticeably hurt compile times if used for many or large tables, so
 	/// use it judiciously.
-	/// @tparam Value The element type.
+	/// @tparam Value The cv-unqualified element type.
 	/// @tparam Size The exact number of elements.
 	/// @tparam Hash The salted hash functor for values.
 	/// @tparam KeyEquals The value equality comparator.
@@ -24,6 +25,8 @@ namespace mclo
 		typename KeyEquals = std::equal_to<Value>>
 	class mph_set : public detail::mph_base<Value, Value, Hash, KeyEquals, std::identity, Size, false>
 	{
+		static_assert( std::is_same_v<Value, std::remove_cv_t<Value>>, "Value cannot be cv qualified" );
+
 		using base = detail::mph_base<Value, Value, Hash, KeyEquals, std::identity, Size, false>;
 
 	public:
