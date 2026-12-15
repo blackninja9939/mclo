@@ -11,7 +11,7 @@ namespace mclo
 {
 	/// @brief Slot map handle of a given bit size for a given type
 	/// @details Base type is not templated on T to reduce template instantiations, use slot_map_handle for APIs
-	/// @tparam TotalBits The total number of bits for the handle type to use
+	/// @tparam TotalBits The total number of bits for the handle type to use (at most 64)
 	/// @tparam GenerationBits The number of bits in the handle type to use for generation checking
 	template <std::size_t TotalBits, std::size_t GenerationBits>
 	struct slot_map_handle_base
@@ -21,6 +21,10 @@ namespace mclo
 		static_assert( GenerationBits < TotalBits, "GenerationBits must be less than TotalBits" );
 
 		using representation_type = uint_least_t<TotalBits>;
+		static_assert(
+			TotalBits <= std::numeric_limits<representation_type>::digits,
+			"Handle exceeds supported representation width"
+		);
 
 	private:
 		static constexpr std::size_t index_bits = TotalBits - GenerationBits;
@@ -78,7 +82,7 @@ namespace mclo
 	/// @details By being a template on T we make the handle type safe so you can not look up handles of a mismatching
 	/// type as it will be a compile time error instead of giving you garbage returns
 	/// @tparam T Type this handle refers to
-	/// @tparam TotalBits The total number of bits for the handle type to use
+	/// @tparam TotalBits The total number of bits for the handle type to use (at most 64)
 	/// @tparam GenerationBits The number of bits in the handle type to use for generation checking
 	template <typename T, std::size_t TotalBits, std::size_t GenerationBits>
 	struct slot_map_handle : slot_map_handle_base<TotalBits, GenerationBits>
