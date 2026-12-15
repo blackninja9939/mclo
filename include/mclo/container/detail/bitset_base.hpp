@@ -4,6 +4,7 @@
 #include "mclo/container/span.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/numeric/math.hpp"
+#include "mclo/numeric/standard_integer_type.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -19,6 +20,9 @@
 
 namespace mclo::detail
 {
+	template <typename T>
+	concept bitset_word = standard_unsigned_integral<T> && std::same_as<T, std::remove_cv_t<T>>;
+
 	template <typename T>
 	concept bitset_char_type = mclo::any_of_type<
 		std::remove_cv_t<T>,
@@ -71,6 +75,9 @@ namespace mclo::detail
 		static constexpr size_type npos = std::numeric_limits<size_type>::max();
 
 	private:
+		static constexpr bool nothrow_copy_and_move =
+			std::is_nothrow_copy_constructible_v<Derived> && std::is_nothrow_move_constructible_v<Derived>;
+
 		constexpr Derived& as_derived() noexcept
 		{
 			return static_cast<Derived&>( *this );
@@ -98,7 +105,7 @@ namespace mclo::detail
 		{
 			if ( const size_type max_size = this->size(); str.size() > max_size )
 			{
-				for ( size_type index = max_size; index < str.size(); ++index )
+				for ( std::size_t index = max_size; index < str.size(); ++index )
 				{
 					const CharT c = str[ index ];
 					if ( !Traits::eq( c, unset_char ) && !Traits::eq( c, set_char ) )
@@ -116,9 +123,9 @@ namespace mclo::detail
 			for ( auto first = str.crbegin(), last = str.crend(); first != last; ++first )
 			{
 				const CharT c = *first;
-				const bool is_set = Traits::eq( c, set_char );
+				const bool is_set = !Traits::eq( c, unset_char );
 
-				if ( !is_set && !Traits::eq( c, unset_char ) )
+				if ( is_set && !Traits::eq( c, set_char ) )
 				{
 					throw std::invalid_argument( "invalid bitset char" );
 				}
@@ -142,7 +149,11 @@ namespace mclo::detail
 		template <bitset_convertible_range Range>
 		constexpr void init_from_range( Range&& range )
 		{
-			size_type max_size = this->size();
+			size_type remaining = this->size();
+			if ( remaining == 0 )
+			{
+				return;
+			}
 
 			size_type page = 0;
 			size_type index_in_underlying = 0;
@@ -151,7 +162,7 @@ namespace mclo::detail
 			auto first = std::ranges::begin( range );
 			const auto last = std::ranges::end( range );
 
-			for ( ; first != last && max_size != 0; ++first, --max_size )
+			for ( ; first != last; ++first )
 			{
 				current |= static_cast<underlying_type>( static_cast<bool>( *first ) ) << index_in_underlying;
 
@@ -160,6 +171,11 @@ namespace mclo::detail
 					m_container[ page++ ] = current;
 					current = zero;
 					index_in_underlying = 0;
+				}
+
+				if ( --remaining == 0 )
+				{
+					break;
 				}
 			}
 
@@ -269,7 +285,7 @@ namespace mclo::detail
 			size_type total_set = 0;
 			for ( const underlying_type value : m_container )
 			{
-				total_set += std::popcount( value );
+				total_set = static_cast<size_type>( total_set + std::popcount( value ) );
 			}
 			return total_set;
 		}
@@ -430,7 +446,9 @@ namespace mclo::detail
 		/// @brief Iterate over every set bit and call func with the position
 		/// @details Optimized for fast looping vs find_first_set or test loops
 		/// @param func Callable that takes the size_type position
-		template <std::invocable<size_type> Func>
+		/// @pre @p func must not resize the bitset or otherwise invalidate its storage during iteration.
+		template <typename Func>
+			requires std::invocable<Func&, size_type>
 		constexpr void for_each_set( Func func ) const noexcept( std::is_nothrow_invocable_v<Func&, size_type> )
 		{
 			for ( size_type page = 0, end = m_container.size(); page < end; ++page )
@@ -454,6 +472,8 @@ namespace mclo::detail
 
 		/// @brief Get a mutable span over the underlying container
 		/// @return Mutable span of the container
+		/// @warning Expert use only. The caller must keep unused high bits of the last word zero.
+		/// Violating this invariant can cause out-of-bounds accesses, including in @c to_string().
 		[[nodiscard]] constexpr auto underlying() noexcept
 		{
 			return mclo::span( m_container );
@@ -512,9 +532,9 @@ namespace mclo::detail
 		/// @param lhs Left set to &
 		/// @param rhs Right set to &
 		/// @return New set with the & of every bit
-		[[nodiscard]] friend constexpr Derived operator&(
-			const Derived& lhs, const Derived& rhs
-		) noexcept( std::is_nothrow_copy_constructible_v<Derived> )
+		[[nodiscard]] friend constexpr Derived operator&( const Derived& lhs, const Derived& rhs ) noexcept(
+			nothrow_copy_and_move
+		)
 		{
 			Derived result = lhs;
 			result &= rhs;
@@ -539,9 +559,9 @@ namespace mclo::detail
 		/// @param lhs Left set to |
 		/// @param rhs Right set to |
 		/// @return New set with the | of every bit
-		[[nodiscard]] friend constexpr Derived operator|(
-			const Derived& lhs, const Derived& rhs
-		) noexcept( std::is_nothrow_copy_constructible_v<Derived> )
+		[[nodiscard]] friend constexpr Derived operator|( const Derived& lhs, const Derived& rhs ) noexcept(
+			nothrow_copy_and_move
+		)
 		{
 			Derived result = lhs;
 			result |= rhs;
@@ -566,9 +586,9 @@ namespace mclo::detail
 		/// @param lhs Left set to ^
 		/// @param rhs Right set to ^
 		/// @return New set with the ^ of every bit
-		[[nodiscard]] friend constexpr Derived operator^(
-			const Derived& lhs, const Derived& rhs
-		) noexcept( std::is_nothrow_copy_constructible_v<Derived> )
+		[[nodiscard]] friend constexpr Derived operator^( const Derived& lhs, const Derived& rhs ) noexcept(
+			nothrow_copy_and_move
+		)
 		{
 			Derived result = lhs;
 			result ^= rhs;
@@ -577,9 +597,11 @@ namespace mclo::detail
 
 		/// @brief Flip every set bit and return the new set
 		/// @return new set with the ~ of every bit
-		[[nodiscard]] constexpr Derived operator~() const noexcept( std::is_nothrow_copy_constructible_v<Derived> )
+		[[nodiscard]] constexpr Derived operator~() const noexcept( nothrow_copy_and_move )
 		{
-			return Derived( as_derived() ).flip();
+			Derived result = as_derived();
+			result.flip();
+			return result;
 		}
 
 		/// @brief Left shift this set by pos bits
@@ -681,9 +703,7 @@ namespace mclo::detail
 		/// @brief Left shifted copy of the set by pos bits
 		/// @param pos Amount to shift by
 		/// @return The new shifted set
-		[[nodiscard]] constexpr Derived operator<<(
-			const size_type pos
-		) const noexcept( std::is_nothrow_copy_constructible_v<Derived> )
+		[[nodiscard]] constexpr Derived operator<<( const size_type pos ) const noexcept( nothrow_copy_and_move )
 		{
 			Derived copy( as_derived() );
 			copy <<= pos;
@@ -693,9 +713,7 @@ namespace mclo::detail
 		/// @brief Right shifted copy of the set by pos bits
 		/// @param pos Amount to shift by
 		/// @return The new shifted set
-		[[nodiscard]] constexpr Derived operator>>(
-			const size_type pos
-		) const noexcept( std::is_nothrow_copy_constructible_v<Derived> )
+		[[nodiscard]] constexpr Derived operator>>( const size_type pos ) const noexcept( nothrow_copy_and_move )
 		{
 			Derived copy( as_derived() );
 			copy >>= pos;

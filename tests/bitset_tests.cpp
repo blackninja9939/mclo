@@ -2,16 +2,93 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_all.hpp>
 
+#include "test_allocators.hpp"
+#include "test_lifetime.hpp"
+
 #include "mclo/container/bitset.hpp"
 #include "mclo/container/dynamic_bitset.hpp"
 #include "mclo/container/small_vector.hpp"
 #include "mclo/meta/type_list.hpp"
+#include "mclo/platform/warnings.hpp"
+
+#include <sstream>
 
 using namespace Catch::Matchers;
 
 namespace
 {
 	constexpr std::size_t bitset_size = 34;
+
+	template <typename T>
+	concept valid_word = requires {
+		typename mclo::bitset<8, T>;
+		typename mclo::dynamic_bitset<T>;
+	};
+
+	static_assert( valid_word<unsigned char> );
+	static_assert( !valid_word<bool> );
+	static_assert( !valid_word<char16_t> );
+	static_assert( !valid_word<const unsigned> );
+	static_assert( !valid_word<volatile unsigned> );
+
+	template <typename Storage>
+	concept valid_storage = requires { typename mclo::dynamic_bitset<unsigned, Storage>; };
+
+	struct throwing_clear_storage : std::vector<unsigned>
+	{
+		void clear() noexcept( false );
+	};
+
+	struct non_shrinking_storage : std::vector<unsigned>
+	{
+		void shrink_to_fit() = delete;
+	};
+
+	struct tracked_storage : std::vector<unsigned>
+	{
+		test::tracked_object<> tracker;
+	};
+
+	template <typename T>
+	concept can_shrink = requires( T& bits ) { bits.shrink_to_fit(); };
+
+	static_assert( !valid_storage<std::array<unsigned, 1>> );
+	static_assert( !valid_storage<std::vector<unsigned short>> );
+	static_assert( !valid_storage<throwing_clear_storage> );
+	static_assert( can_shrink<mclo::dynamic_bitset<unsigned>> );
+	static_assert( !can_shrink<mclo::dynamic_bitset<unsigned, non_shrinking_storage>> );
+
+	struct string_like
+	{
+		using value_type = char;
+		using traits_type = std::char_traits<char>;
+
+		constexpr operator std::string_view() const
+		{
+			return "101";
+		}
+	};
+
+	struct rvalue_string_like
+	{
+		using value_type = char;
+		using traits_type = std::char_traits<char>;
+
+		operator std::string_view() &&;
+	};
+
+	static_assert( !std::constructible_from<mclo::bitset<8>, rvalue_string_like> );
+	static_assert( !std::constructible_from<mclo::dynamic_bitset<>, rvalue_string_like> );
+
+	struct lvalue_callback
+	{
+		std::size_t& position;
+
+		void operator()( const std::size_t index ) & noexcept
+		{
+			position = index;
+		}
+	};
 
 	template <std::unsigned_integral UnderlyingType, typename UnderlyingContainer = std::vector<UnderlyingType>>
 	class dynamic_bitset_wrapper : public mclo::dynamic_bitset<UnderlyingType, UnderlyingContainer>
@@ -218,6 +295,21 @@ TEST_CASE( "Bitset, construct from too large bool convertible range, extra are i
 	check_only_these_set( set, set_indices );
 }
 
+TEST_CASE( "bitset, construct from a stream, consumes only the requested bits", "[bitset]" )
+{
+	std::istringstream stream( "1 0 42 99" );
+	auto input = std::views::istream<int>( stream );
+
+	const mclo::bitset<0> empty( input );
+	const mclo::bitset<2> bits( input );
+
+	CHECK( empty.none() );
+	CHECK( bits.to_mask() == 1 );
+	int next = 0;
+	REQUIRE( stream >> next );
+	CHECK( next == 42 );
+}
+
 TEMPLATE_LIST_TEST_CASE( "bitset set", "[bitset]", test_types )
 {
 	using size_type = typename TestType::size_type;
@@ -350,6 +442,19 @@ TEMPLATE_LIST_TEST_CASE( "bitset operator~", "[bitset]", test_types )
 
 	set.flip();
 	CHECK( set == flipped );
+}
+
+TEST_CASE( "dynamic_bitset, complement, copies storage only once", "[bitset]" )
+{
+	test::lifetime_counters counters;
+	const mclo::dynamic_bitset<unsigned, tracked_storage> bits(
+		3, tracked_storage{ { 1u }, test::tracked_object<>( counters ) }
+	);
+
+	const auto flipped = ~bits;
+
+	CHECK( counters.m_copies == 1 );
+	CHECK( flipped.to_string() == "110" );
 }
 
 TEMPLATE_LIST_TEST_CASE( "bitset operator<<=", "[bitset]", test_types )
@@ -519,6 +624,123 @@ TEST_CASE( "bitset constructed from underlying mask, trims unused upper bits", "
 	CHECK( bs.all() );
 	CHECK( bs.to_mask() == 0b11111u );
 	CHECK( bs.find_first_unset() == mclo::bitset<5>::npos );
+}
+
+TEST_CASE( "bitset, construct from mutable storage, interprets packed words rather than booleans", "[bitset]" )
+{
+	using bits = mclo::bitset<10, std::uint8_t>;
+	bits::underlying_container words{ 0x80, 0xfe };
+
+	const bits bs( words );
+
+	CHECK( bs == bits( std::as_const( words ) ) );
+	check_only_these_set( bs, index_array<7, 9>() );
+}
+
+TEST_CASE( "bitset, construct from a string-like object without size, uses the converted view", "[bitset]" )
+{
+	CHECK( mclo::bitset<3>( string_like{} ).to_mask() == 5 );
+	CHECK( mclo::dynamic_bitset<>( string_like{} ).to_string() == "101" );
+}
+
+TEST_CASE( "bitset, construct with identical zero and one characters, zero takes precedence", "[bitset]" )
+{
+	CHECK( mclo::bitset<3>( "xxx", 'x', 'x' ).none() );
+	CHECK( mclo::dynamic_bitset<>( "xxx", 'x', 'x' ).none() );
+}
+
+TEST_CASE( "bitset, iterate with an lvalue-only callback, invokes the named callable", "[bitset]" )
+{
+	std::size_t position = 0;
+	mclo::bitset<8> bs;
+	bs.set( 5 );
+
+	bs.for_each_set( lvalue_callback{ position } );
+
+	CHECK( position == 5 );
+}
+
+TEST_CASE( "dynamic_bitset, move, leaves an empty reusable source", "[bitset]" )
+{
+	mclo::dynamic_bitset<> source( 65 );
+	source.set( 64 );
+	const auto expected = source;
+
+	SECTION( "Move construction" )
+	{
+		const auto destination = std::move( source );
+		CHECK( destination == expected );
+	}
+	SECTION( "Move assignment" )
+	{
+		mclo::dynamic_bitset<> destination( 3 );
+		destination = std::move( source );
+		CHECK( destination == expected );
+	}
+	SECTION( "Self move assignment" )
+	{
+		MCLO_DISABLE_WARNINGS( MCLO_WARNING_SELF_MOVE )
+		source = std::move( source );
+		MCLO_RESTORE_WARNINGS
+		CHECK( source == expected );
+		return;
+	}
+
+	REQUIRE( source.size() == 0 );
+	CHECK( source.underlying().empty() );
+	CHECK( source.all() );
+	CHECK( source.resize( 65 ).none() );
+}
+
+TEST_CASE(
+	"dynamic_bitset with unequal PMR resources, assignment fails, storage and size remain consistent", "[bitset]"
+)
+{
+	using bits = mclo::dynamic_bitset<unsigned, std::pmr::vector<unsigned>>;
+	test::failing_memory_resource resource;
+	std::pmr::vector<unsigned> words( &resource );
+	words.push_back( 1 );
+	bits destination( 5, std::move( words ) );
+	bits source( 1024 );
+	source.set();
+	resource.m_remaining = 0;
+
+	SECTION( "Copy assignment" )
+	{
+		CHECK_THROWS_AS( destination = source, std::bad_alloc );
+		CHECK( source.all() );
+		CHECK( source.size() == 1024 );
+	}
+	SECTION( "Move assignment" )
+	{
+		CHECK_THROWS_AS( destination = std::move( source ), std::bad_alloc );
+		CHECK( source.size() == 0 );
+		CHECK( source.underlying().empty() );
+	}
+
+	CHECK( destination.size() == 0 );
+	CHECK( destination.underlying().empty() );
+	resource.m_remaining = 1;
+	CHECK( destination.resize( 5 ).none() );
+}
+
+TEST_CASE( "dynamic_bitset with nonzero default insertion, growth, zeroes new words", "[bitset]" )
+{
+	mclo::dynamic_bitset<unsigned, std::vector<unsigned, test::nonzero_allocator<unsigned>>> bs( 5 );
+	CHECK( bs.none() );
+
+	bs.set( 3 ).resize( 70 );
+
+	check_only_these_set( bs, index_array<3>() );
+}
+
+TEST_CASE( "dynamic_bitset with narrow size, oversized range or string, throws before narrowing", "[bitset]" )
+{
+	using bits = mclo::dynamic_bitset<std::uint8_t, test::narrow_storage>;
+
+	CHECK_THROWS_AS( bits( std::views::iota( 0, 256 ) ), std::length_error );
+	CHECK_THROWS_AS( bits( std::string( 256, 'x' ) ), std::length_error );
+	CHECK( bits( std::string( 255, '1' ) ).count() == 255 );
 }
 
 TEST_CASE( "dynamic_bitset, shrink then grow via resize, trims stale bits", "[bitset]" )

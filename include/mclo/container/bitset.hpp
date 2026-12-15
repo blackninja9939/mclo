@@ -11,7 +11,7 @@ namespace mclo
 {
 	namespace detail
 	{
-		template <std::size_t Bits, std::unsigned_integral UnderlyingType>
+		template <std::size_t Bits, bitset_word UnderlyingType>
 		using fixed_bitset_storage = std::array<UnderlyingType, num_values_for_bits<UnderlyingType>( Bits )>;
 	}
 
@@ -27,7 +27,7 @@ namespace mclo
 	/// @tparam Bits Number of bits in the set
 	/// @tparam UnderlyingType Underlying integral type, defaults to smallest integer that represents Bits, if Bits is
 	/// greater than maximum single value then stores an array of UnderlyingTpye
-	template <std::size_t Bits, std::unsigned_integral UnderlyingType = uint_least_t<Bits>>
+	template <std::size_t Bits, detail::bitset_word UnderlyingType = uint_least_t<Bits>>
 	class bitset
 		: public detail::bitset_base<bitset<Bits, UnderlyingType>, detail::fixed_bitset_storage<Bits, UnderlyingType>>
 	{
@@ -85,10 +85,11 @@ namespace mclo
 
 		/// @brief Construct from a string like type of unset_char and set_char
 		template <typename StringLike, typename CharT = typename StringLike::value_type>
-			requires std::convertible_to<StringLike, std::basic_string_view<CharT, typename StringLike::traits_type>>
-		constexpr explicit bitset(
-			const StringLike& str, const CharT unset_char = CharT( '0' ), const CharT set_char = CharT( '1' )
-		)
+			requires std::
+				convertible_to<const StringLike&, std::basic_string_view<CharT, typename StringLike::traits_type>>
+			constexpr explicit bitset(
+				const StringLike& str, const CharT unset_char = CharT( '0' ), const CharT set_char = CharT( '1' )
+			)
 		{
 			using view = std::basic_string_view<CharT, typename StringLike::traits_type>;
 			base::init_from_string( view( str ), unset_char, set_char );
@@ -98,6 +99,7 @@ namespace mclo
 		/// @tparam Range Type of range to construct from
 		/// @param range Range to construct from
 		template <detail::bitset_convertible_range Range>
+			requires( !std::same_as<std::remove_cvref_t<Range>, underlying_container> )
 		constexpr explicit bitset( Range&& range )
 		{
 			base::init_from_range( std::forward<Range>( range ) );
@@ -139,7 +141,7 @@ namespace mclo
 
 namespace std
 {
-	template <std::size_t Bits, std::unsigned_integral UnderlyingType>
+	template <std::size_t Bits, mclo::detail::bitset_word UnderlyingType>
 	struct hash<mclo::bitset<Bits, UnderlyingType>>
 	{
 		[[nodiscard]] std::size_t operator()( const mclo::bitset<Bits, UnderlyingType>& value ) const noexcept
