@@ -21,7 +21,7 @@ bool mclo::is_debugger_present() noexcept
 
 bool mclo::is_debugger_present() noexcept
 {
-	std::FILE* const status = std::fopen( "/proc/self/status", "r" );
+	std::FILE* const status = std::fopen( "/proc/thread-self/status", "r" );
 	if ( !status )
 	{
 		return false;

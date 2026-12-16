@@ -93,6 +93,9 @@
 /// @brief A C++23 language extension is used while compiling in an earlier standard mode.
 #define MCLO_WARNING_CPP23_EXTENSIONS MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wc++23-extensions" )
 
+/// @brief An assumption containing a potentially side-effecting expression was ignored.
+#define MCLO_WARNING_IGNORED_ASSUME MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wassume" )
+
 /// @brief An object is explicitly assigned to itself.
 #define MCLO_WARNING_SELF_ASSIGN MCLO_DETAIL_CLANG_DISABLE_WARNING( "-Wself-assign-overloaded" )
 

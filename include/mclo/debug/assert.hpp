@@ -11,6 +11,7 @@
 #include "mclo/debug/unreachable.hpp"
 #include "mclo/platform/compiler_detection.hpp"
 #include "mclo/platform/pretty_function.hpp"
+#include "mclo/platform/warnings.hpp"
 
 #include <concepts>
 #include <cstddef>
@@ -46,79 +47,96 @@ namespace mclo::detail
 			std::string_view string_value;
 		};
 
-		constexpr assert_arg() noexcept
-			: type( kind::unknown )
+		template <typename T>
+		constexpr explicit assert_arg( const T& ) noexcept
+			: pointer_value( nullptr )
+		{
+		}
+
+		constexpr explicit assert_arg( const bool arg ) noexcept
+			: type( kind::boolean )
+			, boolean_value( arg )
+		{
+		}
+
+		constexpr explicit assert_arg( const char arg ) noexcept
+			: type( kind::character )
+			, character_value( arg )
+		{
+		}
+
+		template <std::signed_integral T>
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: type( kind::signed_int )
+			, signed_value( static_cast<std::int64_t>( arg ) )
+		{
+		}
+
+		template <std::unsigned_integral T>
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: type( kind::unsigned_int )
+			, unsigned_value( static_cast<std::uint64_t>( arg ) )
+		{
+		}
+
+		template <std::floating_point T>
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: type( kind::floating )
+			, floating_value( static_cast<double>( arg ) )
+		{
+		}
+
+		template <typename T>
+			requires std::is_enum_v<T>
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: assert_arg( static_cast<std::underlying_type_t<T>>( arg ) )
+		{
+		}
+
+		constexpr explicit assert_arg( std::nullptr_t ) noexcept
+			: type( kind::pointer )
 			, pointer_value( nullptr )
 		{
 		}
+
+		template <typename T>
+			requires( std::is_pointer_v<T> && !std::is_function_v<std::remove_pointer_t<T>>
+					  && !std::is_convertible_v<T, const char*> )
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: type( kind::pointer )
+			, pointer_value( const_cast<const void*>( static_cast<const volatile void*>( arg ) ) )
+		{
+		}
+
+		template <typename T>
+			requires( std::is_pointer_v<T> && std::is_convertible_v<T, const char*> )
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: assert_arg( from_c_string( arg ) )
+		{
+		}
+
+		template <std::size_t N>
+		constexpr explicit assert_arg( const char ( &arg )[ N ] ) noexcept
+			: type( kind::string )
+			, string_value( arg, N )
+		{
+		}
+
+		template <typename T>
+			requires( !std::is_pointer_v<T> && !std::is_array_v<T> && std::convertible_to<const T&, std::string_view>
+					  && std::is_nothrow_constructible_v<std::string_view, const T&> )
+		constexpr explicit assert_arg( const T& arg ) noexcept
+			: type( kind::string )
+			, string_value( arg )
+		{
+		}
+
+	private:
+		static constexpr assert_arg from_c_string( const char* arg ) noexcept
+		{
+			return arg ? assert_arg( std::string_view( arg ) ) : assert_arg( nullptr );
+		}
 	};
-
-	template <typename T>
-	[[nodiscard]] constexpr assert_arg make_assert_arg( const T& arg ) noexcept
-	{
-		assert_arg result{};
-		using decayed_t = std::remove_cvref_t<T>;
-
-		if constexpr ( std::same_as<decayed_t, bool> )
-		{
-			result.type = assert_arg::kind::boolean;
-			result.boolean_value = arg;
-		}
-		else if constexpr ( std::same_as<decayed_t, char> )
-		{
-			result.type = assert_arg::kind::character;
-			result.character_value = arg;
-		}
-		else if constexpr ( std::signed_integral<decayed_t> )
-		{
-			result.type = assert_arg::kind::signed_int;
-			result.signed_value = static_cast<std::int64_t>( arg );
-		}
-		else if constexpr ( std::unsigned_integral<decayed_t> )
-		{
-			result.type = assert_arg::kind::unsigned_int;
-			result.unsigned_value = static_cast<std::uint64_t>( arg );
-		}
-		else if constexpr ( std::floating_point<decayed_t> )
-		{
-			result.type = assert_arg::kind::floating;
-			result.floating_value = static_cast<double>( arg );
-		}
-		else if constexpr ( std::is_enum_v<decayed_t> )
-		{
-			return make_assert_arg( static_cast<std::underlying_type_t<decayed_t>>( arg ) );
-		}
-		else if constexpr ( std::same_as<decayed_t, std::nullptr_t> )
-		{
-			result.type = assert_arg::kind::pointer;
-			result.pointer_value = nullptr;
-		}
-		else if constexpr ( std::same_as<decayed_t, const char*> || std::same_as<decayed_t, char*> )
-		{
-			if ( arg == nullptr )
-			{
-				result.type = assert_arg::kind::pointer;
-				result.pointer_value = nullptr;
-			}
-			else
-			{
-				result.type = assert_arg::kind::string;
-				result.string_value = std::string_view( arg );
-			}
-		}
-		else if constexpr ( std::convertible_to<const T&, std::string_view> )
-		{
-			result.type = assert_arg::kind::string;
-			result.string_value = std::string_view( arg );
-		}
-		else if constexpr ( std::is_pointer_v<decayed_t> && !std::is_function_v<std::remove_pointer_t<decayed_t>> )
-		{
-			result.type = assert_arg::kind::pointer;
-			result.pointer_value = const_cast<const void*>( static_cast<const volatile void*>( arg ) );
-		}
-
-		return result;
-	}
 
 	[[noreturn]] void assert_failed(
 		const char* expression,
@@ -158,7 +176,7 @@ namespace mclo::detail
 	) noexcept
 	{
 		mclo::breakpoint_if_debugging();
-		const assert_arg packed_args[ sizeof...( Args ) ] = { make_assert_arg( args )... };
+		const assert_arg packed_args[ sizeof...( Args ) ] = { ::mclo::detail::assert_arg( args )... };
 		assert_failed( expression, function, file, line, message, packed_args, sizeof...( Args ) );
 	}
 }
@@ -169,7 +187,7 @@ namespace mclo::detail
 #define MCLO_DETAIL_DEBUG_ASSERT( EXPR, ... )                                                                          \
 	do                                                                                                                 \
 	{                                                                                                                  \
-		if ( !( EXPR ) ) [[unlikely]]                                                                                  \
+		if ( !static_cast<bool>( EXPR ) ) [[unlikely]]                                                                 \
 		{                                                                                                              \
 			mclo::detail::assert_failed( #EXPR, MCLO_PRETTY_FUNCTION, __FILE__, __LINE__ __VA_OPT__(, __VA_ARGS__ ) ); \
 		}                                                                                                              \
@@ -180,7 +198,7 @@ namespace mclo::detail
 #define MCLO_DETAIL_ASSERT( EXPR, ... )                                                                                \
 	do                                                                                                                 \
 	{                                                                                                                  \
-		if ( !( EXPR ) ) [[unlikely]]                                                                                  \
+		if ( !static_cast<bool>( EXPR ) ) [[unlikely]]                                                                 \
 		{                                                                                                              \
 			mclo::detail::assert_failed( #EXPR, MCLO_PRETTY_FUNCTION, __FILE__, __LINE__ __VA_OPT__(, __VA_ARGS__ ) ); \
 		}                                                                                                              \
@@ -190,21 +208,29 @@ namespace mclo::detail
 #ifdef NDEBUG
 // Prefer the cross platform attribute when available in C++23+, otherwise fall back to compiler-specific extensions
 #if __cplusplus >= 202302L && __has_cpp_attribute( assume )
-#define MCLO_DETAIL_ASSUME( EXPR, ... ) [[assume( EXPR )]]
+#define MCLO_DETAIL_ASSUME_HINT( EXPR ) [[assume( EXPR )]]
 #elif defined( MCLO_COMPILER_CLANG )
-#define MCLO_DETAIL_ASSUME( EXPR, ... ) __builtin_assume( EXPR )
+#define MCLO_DETAIL_ASSUME_HINT( EXPR ) __builtin_assume( static_cast<bool>( EXPR ) )
 #elif defined( MCLO_COMPILER_GCC )
-#define MCLO_DETAIL_ASSUME( EXPR, ... ) __attribute__( ( assume( EXPR ) ) )
+#define MCLO_DETAIL_ASSUME_HINT( EXPR ) __attribute__( ( assume( static_cast<bool>( EXPR ) ) ) )
 #elif defined( MCLO_COMPILER_MSVC )
-#define MCLO_DETAIL_ASSUME( EXPR, ... ) __assume( EXPR )
+#define MCLO_DETAIL_ASSUME_HINT( EXPR ) __assume( static_cast<bool>( EXPR ) )
 #else
-#define MCLO_DETAIL_ASSUME( EXPR, ... ) ( ( void )0 )
+#define MCLO_DETAIL_ASSUME_HINT( EXPR ) ( ( void )0 )
 #endif
+#define MCLO_DETAIL_ASSUME( EXPR, ... )                                                                                \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		MCLO_DISABLE_WARNINGS( MCLO_WARNING_IGNORED_ASSUME )                                                           \
+		MCLO_DETAIL_ASSUME_HINT( EXPR );                                                                               \
+		MCLO_RESTORE_WARNINGS                                                                                          \
+	}                                                                                                                  \
+	while ( 0 )
 #else
 #define MCLO_DETAIL_ASSUME( EXPR, ... )                                                                                \
 	do                                                                                                                 \
 	{                                                                                                                  \
-		if ( !( EXPR ) ) [[unlikely]]                                                                                  \
+		if ( !static_cast<bool>( EXPR ) ) [[unlikely]]                                                                 \
 		{                                                                                                              \
 			mclo::detail::assert_failed( #EXPR, MCLO_PRETTY_FUNCTION, __FILE__, __LINE__ __VA_OPT__(, __VA_ARGS__ ) ); \
 		}                                                                                                              \

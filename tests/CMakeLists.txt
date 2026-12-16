@@ -9,6 +9,7 @@ add_executable( tests
 	"test_lifetime.hpp"
 	"test_types.hpp"
 	"array_tests.cpp"
+	"assert_tests.cpp"
 	"bit_tests.cpp"
 	"concepts_tests.cpp"
 	"ascii_string_utils_tests.cpp"
