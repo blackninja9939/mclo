@@ -12,6 +12,7 @@ namespace mclo
 	/// @brief Thread-safe fixed-size and fixed-alignment memory pool.
 	/// @details Allocates a single contiguous buffer of @c chunk_count * chunk_size bytes aligned to
 	/// @c chunk_alignment and maintains an intrusive free list of chunks protected by a @ref spin_mutex.
+	/// The pool is neither copyable nor movable so that @ref pool_allocator instances can rely on its address.
 	/// @warning Chunk size and alignment are rounded up to at least the size and alignment of an internal free-list
 	/// pointer, so pools of types smaller than a pointer incur per-chunk padding overhead.
 	class memory_pool
@@ -32,11 +33,8 @@ namespace mclo
 
 		memory_pool( const memory_pool& ) = delete;
 		memory_pool& operator=( const memory_pool& ) = delete;
-
-		/// @brief Move-constructs a pool, taking ownership of @p other's buffer and free list.
-		/// @param other The pool to move from; left empty afterwards.
-		memory_pool( memory_pool&& other ) noexcept;
-		memory_pool& operator=( memory_pool&& other ) noexcept = delete;
+		memory_pool( memory_pool&& ) = delete;
+		memory_pool& operator=( memory_pool&& ) = delete;
 
 		/// @brief Allocates a single chunk from the pool satisfying @p size and @p alignment.
 		/// @param size The requested allocation size in bytes.

@@ -13,8 +13,14 @@
 #include <new>
 #include <set>
 #include <thread>
-#include <utility>
+#include <type_traits>
 #include <vector>
+
+static_assert( !std::is_copy_constructible_v<mclo::memory_pool> );
+static_assert( !std::is_copy_assignable_v<mclo::memory_pool> );
+static_assert( !std::is_move_constructible_v<mclo::memory_pool> );
+static_assert( !std::is_move_assignable_v<mclo::memory_pool> );
+static_assert( !std::is_move_constructible_v<mclo::typed_memory_pool<int>> );
 
 TEST_CASE(
 	"memory_pool constructed with small chunk size and alignment, rounds up to pointer requirements",
@@ -124,26 +130,6 @@ TEST_CASE(
 	mclo::pool_allocator<std::uint64_t> allocator( pool );
 
 	CHECK_THROWS_AS( ( void )allocator.allocate( std::numeric_limits<std::size_t>::max() ), std::bad_array_new_length );
-}
-
-TEST_CASE(
-	"memory_pool, move construction, transfers ownership and moved-from pool destroys cleanly",
-	"[allocator][pool_allocator]"
-)
-{
-	mclo::memory_pool source( 4, 32, 16 );
-	void* const p1 = source.allocate( 32, 16 );
-
-	mclo::memory_pool moved( std::move( source ) );
-
-	CHECK( source.chunk_count() == 0 );
-	CHECK( moved.chunk_count() == 4 );
-	CHECK_THROWS_AS( ( void )source.allocate( 8, 8 ), std::bad_alloc );
-
-	moved.deallocate( p1, 32, 16 );
-	void* const p2 = moved.allocate( 32, 16 );
-	CHECK( p2 == p1 );
-	moved.deallocate( p2, 32, 16 );
 }
 
 TEST_CASE( "pool_allocator, rebind and equality, compares equal iff sharing same pool", "[allocator][pool_allocator]" )

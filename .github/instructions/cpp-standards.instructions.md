@@ -45,6 +45,10 @@ description: "Use when writing or modifying C++ source and header files. Enforce
 - Use `requires` clauses for complex constraints.
 - Always use `template <typename T>` (not `class`).
 
+## Pointer Checks
+
+- Prefer contextual boolean checks for pointers: use `if ( ptr )` instead of `if ( ptr != nullptr )`, and `if ( !ptr )` instead of `if ( ptr == nullptr )`. Apply the same preference in other boolean conditions.
+
 ## Error Handling
 
 - This codebase does not use exceptions for control flow.

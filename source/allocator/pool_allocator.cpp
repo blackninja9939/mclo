@@ -10,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <new>
-#include <utility>
 
 namespace mclo
 {
@@ -73,16 +72,6 @@ namespace mclo
 		{
 			::operator delete( m_data, m_chunk_size * m_chunk_count, std::align_val_t{ m_chunk_alignment } );
 		}
-	}
-
-	memory_pool::memory_pool( memory_pool&& other ) noexcept
-	{
-		std::scoped_lock lock( other.m_mutex );
-		m_chunk_count = std::exchange( other.m_chunk_count, 0 );
-		m_chunk_alignment = std::exchange( other.m_chunk_alignment, 0 );
-		m_chunk_size = std::exchange( other.m_chunk_size, 0 );
-		m_data = std::exchange( other.m_data, nullptr );
-		m_free_head = std::exchange( other.m_free_head, nullptr );
 	}
 
 	void* memory_pool::allocate( const std::size_t size, const std::size_t alignment )

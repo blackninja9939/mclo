@@ -16,6 +16,7 @@ namespace mclo
 			m_current_chunk = m_head;
 			m_current = m_head->begin();
 			m_end = m_head->end();
+			m_max_chunk_size = size;
 		}
 	}
 
@@ -24,18 +25,33 @@ namespace mclo
 		, m_end( std::exchange( other.m_end, nullptr ) )
 		, m_current_chunk( std::exchange( other.m_current_chunk, nullptr ) )
 		, m_head( std::exchange( other.m_head, nullptr ) )
+		, m_max_chunk_size( std::exchange( other.m_max_chunk_size, 0 ) )
+#ifndef NDEBUG
+		, m_epoch( other.m_epoch )
+		, m_chunk_depth( std::exchange( other.m_chunk_depth, 0 ) )
+#endif
 	{
+#ifndef NDEBUG
+		++other.m_epoch;
+#endif
 	}
 
 	memory_arena& memory_arena::operator=( memory_arena&& other ) noexcept
 	{
 		if ( this != &other )
 		{
-			release();
+			// Keep the old chunks alive until the transfer is complete in case they contain other.
+			memory_arena old( std::move( *this ) );
 			m_current = std::exchange( other.m_current, nullptr );
 			m_end = std::exchange( other.m_end, nullptr );
 			m_current_chunk = std::exchange( other.m_current_chunk, nullptr );
 			m_head = std::exchange( other.m_head, nullptr );
+			m_max_chunk_size = std::exchange( other.m_max_chunk_size, 0 );
+#ifndef NDEBUG
+			m_epoch = other.m_epoch;
+			m_chunk_depth = std::exchange( other.m_chunk_depth, 0 );
+			++other.m_epoch;
+#endif
 		}
 		return *this;
 	}
@@ -49,6 +65,10 @@ namespace mclo
 		m_current_chunk = m_head;
 		m_current = m_head->begin();
 		m_end = m_head->end();
+#ifndef NDEBUG
+		++m_epoch;
+		m_chunk_depth = 0;
+#endif
 	}
 
 	void memory_arena::reset_consolidate()
@@ -76,14 +96,15 @@ namespace mclo
 			total_size += c->m_size;
 		}
 
-		// Allocate the consolidated chunk before releasing old chunks for strong exception safety.
-		chunk* const consolidated = allocate_chunk( total_size );
+		// Release existing chunks before allocating the replacement to avoid doubling peak memory usage.
 		release();
 
+		chunk* const consolidated = allocate_chunk( total_size );
 		m_head = consolidated;
 		m_current_chunk = consolidated;
 		m_current = consolidated->begin();
 		m_end = consolidated->end();
+		m_max_chunk_size = total_size;
 	}
 
 	void memory_arena::release() noexcept
@@ -101,6 +122,11 @@ namespace mclo
 		m_end = nullptr;
 		m_current_chunk = nullptr;
 		m_head = nullptr;
+		m_max_chunk_size = 0;
+#ifndef NDEBUG
+		++m_epoch;
+		m_chunk_depth = 0;
+#endif
 	}
 
 	memory_arena::chunk* memory_arena::allocate_chunk( const std::size_t size )
@@ -119,7 +145,6 @@ namespace mclo
 	void* memory_arena::allocate_slow( const std::size_t size, const std::size_t alignment )
 	{
 		// First try reusing any unused chunks strictly after m_current_chunk in the chain.
-		chunk* tail = m_current_chunk;
 		if ( m_current_chunk )
 		{
 			chunk* prev = m_current_chunk;
@@ -146,13 +171,15 @@ namespace mclo
 					std::byte* const result = begin + padding;
 					m_current = result + size;
 					m_end = end;
+#ifndef NDEBUG
+					++m_chunk_depth;
+#endif
 					return result;
 				}
 
 				prev = candidate;
 				candidate = candidate->m_next;
 			}
-			tail = prev;
 		}
 
 		// No existing free chunk can satisfy the request; allocate a new chunk.
@@ -165,16 +192,13 @@ namespace mclo
 
 		const std::size_t min_required = size + extra_align;
 		std::size_t next_size = min_required;
-		if ( tail )
+		if ( m_max_chunk_size > 0 && m_max_chunk_size <= max_chunk_data / 2 )
 		{
-			const std::size_t base_size = std::max( m_current_chunk->m_size, tail->m_size );
-			if ( base_size <= max_chunk_data / 2 )
-			{
-				next_size = std::max( min_required, base_size * 2 );
-			}
+			next_size = std::max( min_required, m_max_chunk_size * 2 );
 		}
 
 		chunk* const new_chunk = allocate_chunk( next_size );
+		m_max_chunk_size = std::max( m_max_chunk_size, next_size );
 		if ( !m_current_chunk )
 		{
 			m_head = new_chunk;
@@ -184,6 +208,9 @@ namespace mclo
 			// Splice right after m_current_chunk so any smaller skipped chunks remain after it for later reuse.
 			new_chunk->m_next = m_current_chunk->m_next;
 			m_current_chunk->m_next = new_chunk;
+#ifndef NDEBUG
+			++m_chunk_depth;
+#endif
 		}
 
 		m_current_chunk = new_chunk;
