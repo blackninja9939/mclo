@@ -62,6 +62,18 @@ namespace mclo
 		template <typename From, typename To>
 		constexpr bool valid_pointer_conversion = std::is_convertible_v<From ( * )[], To ( * )[]>;
 
+		template <typename T>
+		constexpr std::size_t span_deduced_extent = dynamic_extent;
+
+		template <typename T>
+			requires( std::is_integral_v<std::remove_cvref_t<decltype( T::value )>>
+					  && !std::is_same_v<std::remove_cvref_t<decltype( T::value )>, bool>
+					  && std::convertible_to<T, decltype( T::value )>
+					  && std::equality_comparable_with<T, decltype( T::value )>
+					  && std::bool_constant<T() == T::value>::value
+					  && std::bool_constant<static_cast<decltype( T::value )>( T() ) == T::value>::value )
+		constexpr std::size_t span_deduced_extent<T> = { T::value };
+
 		template <typename It, typename T>
 		concept span_compatible_iterator = std::contiguous_iterator<It>
 			&& valid_pointer_conversion<std::remove_reference_t<std::iter_reference_t<It>>, T>;
@@ -131,7 +143,7 @@ namespace mclo
 		/// @param first Contiguous iterator to the first element.
 		/// @param last Sized sentinel denoting the end of the sequence.
 		template <detail::span_compatible_iterator<T> It, std::sized_sentinel_for<It> Sentinel>
-			requires( !std::convertible_to<Sentinel, size_type> )
+			requires( !std::is_convertible_v<Sentinel, size_type> )
 		explicit( extent != dynamic_extent ) constexpr span( const It first, const Sentinel last ) noexcept(
 			noexcept( last - first )
 		)
@@ -326,12 +338,9 @@ namespace mclo
 		template <std::size_t Offset, std::size_t Count = dynamic_extent>
 		[[nodiscard]] constexpr auto subspan() const noexcept
 		{
-			if constexpr ( extent != dynamic_extent )
-			{
-				static_assert( Offset <= extent, "Offset is out of range" );
-				static_assert( Count == dynamic_extent || Count <= extent - Offset, "Count is out of range" );
-			}
-			else
+			static_assert( Offset <= extent, "Offset is out of range" );
+			static_assert( Count == dynamic_extent || Count <= extent - Offset, "Count is out of range" );
+			if constexpr ( extent == dynamic_extent )
 			{
 				MCLO_DEBUG_ASSERT( Offset <= m_size, "Offset is out of range" );
 				if constexpr ( Count != dynamic_extent )
@@ -401,8 +410,10 @@ namespace mclo
 		}
 	};
 
+	/// @brief Deduces a static extent for integral constant-like counts, otherwise a dynamic extent.
 	template <std::contiguous_iterator It, typename EndOrSize>
-	span( It, EndOrSize ) -> span<std::remove_reference_t<std::iter_reference_t<It>>>;
+	span( It, EndOrSize )
+		-> span<std::remove_reference_t<std::iter_reference_t<It>>, detail::span_deduced_extent<EndOrSize>>;
 
 	template <typename T, std::size_t N>
 	span( T ( & )[ N ] ) -> span<T, N>;
@@ -416,17 +427,18 @@ namespace mclo
 	template <std::ranges::contiguous_range Range>
 	span( Range&& ) -> span<std::remove_reference_t<std::ranges::range_reference_t<Range>>>;
 
-	/// @brief Obtains a read-only view of the underlying object representation bytes of @p s.
+	/// @brief Obtains a read-only view of the object representation bytes of non-volatile elements in @p s.
 	template <typename T, std::size_t N>
+		requires( !std::is_volatile_v<T> )
 	[[nodiscard]] auto as_bytes( const span<T, N> s ) noexcept
 	{
 		using return_type = span<const std::byte, N == dynamic_extent ? dynamic_extent : N * sizeof( T )>;
 		return return_type{ reinterpret_cast<const std::byte*>( s.data() ), s.size_bytes() };
 	}
 
-	/// @brief Obtains a writable view of the underlying object representation bytes of @p s.
+	/// @brief Obtains a writable view of the object representation bytes of non-const, non-volatile elements in @p s.
 	template <typename T, std::size_t N>
-		requires( !std::is_const_v<T> )
+		requires( !std::is_const_v<T> && !std::is_volatile_v<T> )
 	[[nodiscard]] auto as_writable_bytes( const span<T, N> s ) noexcept
 	{
 		using return_type = span<std::byte, N == dynamic_extent ? dynamic_extent : N * sizeof( T )>;
