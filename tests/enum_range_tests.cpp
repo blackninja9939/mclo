@@ -7,6 +7,8 @@
 #include "mclo/enum/enum_range.hpp"
 
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <ranges>
 
 using namespace Catch::Matchers;
@@ -43,6 +45,16 @@ namespace
 	};
 	static_assert( !mclo::has_enum_size<enum_no_size> );
 
+	enum class custom_order
+	{
+		first,
+		second,
+		enum_size,
+	};
+
+	bool operator==( custom_order, custom_order ) = delete;
+	std::strong_ordering operator<=>( custom_order, custom_order ) = delete;
+
 	enum class enum_max_underlying
 	{
 		first,
@@ -59,8 +71,34 @@ namespace
 	static_assert( std::ranges::random_access_range<mclo::enum_range<test::five_value_enum>> );
 	static_assert( std::ranges::borrowed_range<mclo::enum_range<test::five_value_enum>> );
 	static_assert(
+		std::same_as<mclo::enum_iterator<test::five_value_enum>::iterator_category, std::input_iterator_tag>
+	);
+	static_assert(
 		std::same_as<mclo::enum_range<test::five_value_enum>::iterator, mclo::enum_iterator<test::five_value_enum>>
 	);
+}
+
+TEST_CASE( "unscoped enum at its maximum, construct inclusive enum_range, end stays an integer", "[enum_range]" )
+{
+	enum unscoped
+	{
+		first,
+		last,
+	};
+
+	constexpr mclo::enum_range range( first, last );
+
+	STATIC_CHECK( range.size() == 2 );
+	STATIC_CHECK( *( range.end() - 1 ) == last );
+	STATIC_CHECK( range.begin()[ 1 ] == last );
+}
+
+TEST_CASE( "enum with deleted comparisons, compare enum_range iterators, uses numeric positions", "[enum_range]" )
+{
+	constexpr mclo::enum_range range( custom_order::first, custom_order::second );
+
+	STATIC_CHECK( range.begin() < range.end() );
+	STATIC_CHECK( range.begin() + 2 == range.end() );
 }
 
 TEST_CASE( "enum_range over entire range", "[enum_range]" )
@@ -94,6 +132,38 @@ TEST_CASE( "enum_range with uint64_t underlying type, decrement and subtract, st
 
 	it -= 2;
 	CHECK( *it == wide_unsigned_enum::a );
+}
+
+TEST_CASE(
+	"unsigned enum_range crossing PTRDIFF_MAX, subtract adjacent iterators, returns signed distance", "[enum_range]"
+)
+{
+	enum class wide : std::uint64_t
+	{
+		low = std::numeric_limits<std::ptrdiff_t>::max(),
+		high,
+	};
+	constexpr mclo::enum_range range( mclo::exclusive_enum_range, wide::low, wide::high );
+
+	STATIC_CHECK( range.size() == 1 );
+	STATIC_CHECK( range.end() - range.begin() == 1 );
+	STATIC_CHECK( range.begin() - range.end() == -1 );
+	STATIC_CHECK( *( mclo::enum_iterator( wide{} ) - std::numeric_limits<std::ptrdiff_t>::min() ) == wide::high );
+}
+
+TEST_CASE( "signed enum iterator, subtract PTRDIFF_MIN, crosses zero without negating the offset", "[enum_range]" )
+{
+	enum class wide : std::ptrdiff_t
+	{
+		low = std::numeric_limits<std::ptrdiff_t>::min(),
+		zero = 0,
+	};
+	constexpr mclo::enum_iterator first( wide::low );
+	constexpr auto zero = first - std::numeric_limits<std::ptrdiff_t>::min();
+
+	STATIC_CHECK( *zero == wide::zero );
+	STATIC_CHECK( first - zero == std::numeric_limits<std::ptrdiff_t>::min() );
+	STATIC_CHECK( zero + std::numeric_limits<std::ptrdiff_t>::min() == first );
 }
 
 TEST_CASE( "enum_range over inclusive pair", "[enum_range]" )

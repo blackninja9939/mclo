@@ -39,6 +39,13 @@ namespace mclo
 		constexpr enum_set( const enum_set& other ) noexcept = default;
 		constexpr enum_set& operator=( const enum_set& other ) noexcept = default;
 
+		/// @brief Constructs a set containing only @p value.
+		/// @param value The enumerator to insert.
+		constexpr explicit enum_set( const value_type value ) noexcept
+		{
+			insert( value );
+		}
+
 		/// @brief Constructs a set directly from an underlying bitset of membership bits.
 		/// @param container The bitset whose set bits become the set's members.
 		constexpr explicit enum_set( const underlying_container& container ) noexcept
@@ -270,11 +277,13 @@ namespace mclo
 
 		/// @brief Invokes @p func with each enumerator present in the set, in ascending order.
 		/// @param func The callable invoked with every set enumerator.
-		constexpr void for_each_set( std::invocable<value_type> auto func ) const noexcept
+		template <typename Func>
+			requires std::invocable<Func&, value_type>
+		constexpr void for_each_set( Func func ) const noexcept( std::is_nothrow_invocable_v<Func&, value_type> )
 		{
-			m_container.for_each_set( [ func = std::move( func ) ]( const size_type index ) {
-				std::invoke( func, static_cast<value_type>( index ) );
-			} );
+			m_container.for_each_set( [ &func ]( const size_type index ) noexcept(
+										  std::is_nothrow_invocable_v<Func&, value_type>
+									  ) { std::invoke( func, static_cast<value_type>( index ) ); } );
 		}
 
 		/// @brief Swaps the contents of this set with @p other.

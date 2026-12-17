@@ -11,6 +11,7 @@
 #include <bit>
 #include <concepts>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <type_traits>
@@ -40,33 +41,37 @@ namespace mclo
 		using storage_type = std::array<data_pair, max_size>;
 		using const_iterator = typename storage_type::const_iterator;
 
+		constexpr enum_bi_map_generic( const enum_bi_map_generic& ) = default;
+		constexpr enum_bi_map_generic( enum_bi_map_generic&& ) = default;
+		enum_bi_map_generic& operator=( const enum_bi_map_generic& ) = delete;
+		enum_bi_map_generic& operator=( enum_bi_map_generic&& ) = delete;
+
 		/// @brief Constructs the map from a sized range of exactly @p SizeEnum enumerator/value pairs.
-		/// @param init_data The range of @ref data_pair entries defining the mapping. Copies from lvalue ranges and
-		/// moves from rvalue ranges.
-		/// @pre @p init_data must contain exactly @ref max_size pairs, one per enumerator in [0, @p SizeEnum).
+		/// @details Lvalues, views and borrowed ranges preserve the iterator's reference category.
+		/// Other rvalue ranges are consumed through move iterators.
+		/// @param init_data The range of @ref data_pair entries defining the mapping.
+		/// @pre @p init_data must contain exactly one pair per enumerator in [0, @p SizeEnum), with unique values.
 		template <std::ranges::input_range Range>
 			requires(
 				std::ranges::sized_range<Range> && !std::same_as<std::remove_cvref_t<Range>, enum_bi_map_generic>
-				&& std::convertible_to<std::ranges::range_reference_t<Range>, data_pair>
+				&& std::convertible_to<typename detail::enum_map_input<Range>::reference, data_pair>
+				&& std::indirectly_copyable<
+					typename detail::enum_map_input<Range>::iterator,
+					typename storage_type::iterator>
 			)
 		constexpr explicit enum_bi_map_generic( Range&& init_data )
 		{
 			MCLO_DEBUG_ASSERT( std::ranges::size( init_data ) == max_size, "Invalid size for enum_bi_map" );
-			if constexpr ( std::is_lvalue_reference_v<Range> )
-			{
-				std::ranges::copy( init_data, m_data_to_enum.begin() );
-			}
-			else
-			{
-				std::ranges::move( init_data, m_data_to_enum.begin() );
-			}
+			using input = detail::enum_map_input<Range>;
+			std::ranges::copy( input::begin( init_data ), input::end( init_data ), m_data_to_enum.begin() );
 			finalize();
 		}
 
 		/// @brief Constructs the map from an initializer list of exactly @p SizeEnum enumerator/value pairs.
 		/// @param init_data The initializer list of @ref data_pair entries defining the mapping.
-		/// @pre @p init_data must contain exactly @ref max_size pairs, one per enumerator in [0, @p SizeEnum).
+		/// @pre @p init_data must contain exactly one pair per enumerator in [0, @p SizeEnum), with unique values.
 		constexpr enum_bi_map_generic( const std::initializer_list<data_pair> init_data )
+			requires std::is_copy_assignable_v<data_pair>
 		{
 			MCLO_DEBUG_ASSERT( init_data.size() == max_size, "Invalid size for enum_bi_map" );
 			std::ranges::copy( init_data, m_data_to_enum.begin() );
@@ -83,7 +88,7 @@ namespace mclo
 		)
 		{
 			const auto it = Traits::search( m_data_to_enum, key );
-			if ( it == m_data_to_enum.end() || !( it->second == key ) ) [[unlikely]]
+			if ( it == m_data_to_enum.end() || !static_cast<bool>( it->second == key ) ) [[unlikely]]
 			{
 				return {};
 			}
@@ -136,7 +141,7 @@ namespace mclo
 			for ( index_type index = 0; index < max_size; ++index )
 			{
 				const auto key = static_cast<TEnum>( index );
-				if ( !( lookup_from_enum( key ) == other.lookup_from_enum( key ) ) )
+				if ( !static_cast<bool>( lookup_from_enum( key ) == other.lookup_from_enum( key ) ) )
 				{
 					return false;
 				}
@@ -156,6 +161,10 @@ namespace mclo
 				const auto raw_index = static_cast<std::size_t>( enumerator );
 				MCLO_DEBUG_ASSERT( raw_index < max_size, "Enumerator out of range for enum_bi_map" );
 				MCLO_DEBUG_ASSERT( !seen[ raw_index ], "Duplicate enumerator in enum_bi_map" );
+				MCLO_DEBUG_ASSERT(
+					Traits::search( std::as_const( m_data_to_enum ), value ) == cbegin() + index,
+					"Duplicate value in enum_bi_map"
+				);
 				seen[ raw_index ] = true;
 				m_enum_to_data_index[ enumerator ] = index;
 			}

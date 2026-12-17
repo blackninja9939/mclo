@@ -8,6 +8,8 @@
 #include "mclo/container/span.hpp"
 #include "mclo/enum/enum_range.hpp"
 
+#include <stdexcept>
+
 using namespace Catch::Matchers;
 
 namespace
@@ -41,6 +43,39 @@ namespace
 		set.for_each_set( [ &setValues ]( const test::five_value_enum e ) { setValues.push_back( e ); } );
 		CHECK_THAT( setValues, RangeEquals( expectedSet ) );
 	}
+}
+
+TEST_CASE( "nonempty enum_set, visit with mutable callback, preserves state and propagates exceptions", "[enum_set]" )
+{
+	const mclo::enum_set<test::five_value_enum> set{ test::five_value_enum::first, test::five_value_enum::second };
+	int visited = 0;
+
+	set.for_each_set( [ &visited, count = 0 ]( test::five_value_enum ) mutable { visited = ++count; } );
+
+	CHECK( visited == 2 );
+	CHECK_THROWS_AS(
+		set.for_each_set( []( test::five_value_enum ) { throw std::runtime_error( "visit" ); } ), std::runtime_error
+	);
+}
+
+TEST_CASE(
+	"single enumerator, construct enum_set with parentheses, inserts the value rather than a mask", "[enum_set]"
+)
+{
+	enum unscoped
+	{
+		first,
+		second,
+		enum_size,
+	};
+
+	constexpr mclo::enum_set<unscoped> zero( first );
+	constexpr mclo::enum_set<unscoped> one( second );
+	constexpr mclo::enum_set<test::five_value_enum> scoped( test::five_value_enum::third );
+
+	STATIC_CHECK( zero == mclo::enum_set<unscoped>{ first } );
+	STATIC_CHECK( one == mclo::enum_set<unscoped>{ second } );
+	STATIC_CHECK( scoped.contains( test::five_value_enum::third ) );
 }
 
 TEST_CASE( "DefaultSet_Construct_IsEmpty", "[enum_set]" )

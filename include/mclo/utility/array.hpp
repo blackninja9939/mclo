@@ -17,7 +17,7 @@ namespace mclo
 			const T& value, std::index_sequence<indices...>
 		) noexcept( std::is_nothrow_copy_constructible_v<T> )
 		{
-			return { ( ( void )indices, value )... };
+			return { ( ( void )indices, T( value ) )... };
 		}
 	}
 
@@ -31,7 +31,7 @@ namespace mclo
 		const T& value
 	) noexcept( std::is_nothrow_copy_constructible_v<T> )
 	{
-		return detail::broadcast_array_internal<size>( value, std::make_index_sequence<size>{} );
+		return detail::broadcast_array_internal<size, T>( value, std::make_index_sequence<size>{} );
 	}
 
 	namespace detail

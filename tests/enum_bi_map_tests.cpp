@@ -8,7 +8,11 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace
@@ -31,6 +35,58 @@ namespace
 	{
 		enum_size = 20,
 	};
+
+	struct comparison_result
+	{
+		bool m_equal;
+
+		constexpr operator bool() const noexcept
+		{
+			return m_equal;
+		}
+
+		bool operator!() const
+		{
+			throw 1;
+		}
+	};
+
+	struct proxy_value
+	{
+		int m_value;
+
+		constexpr comparison_result operator==( const proxy_value& other ) const noexcept
+		{
+			return { m_value == other.m_value };
+		}
+
+		constexpr bool operator!=( const proxy_value& other ) const noexcept
+		{
+			return m_value != other.m_value;
+		}
+	};
+
+	using immutable_map = mclo::enum_bi_map<test_enum, std::string>;
+	static_assert( std::is_copy_constructible_v<immutable_map> && std::is_move_constructible_v<immutable_map> );
+	static_assert( !std::is_copy_assignable_v<immutable_map> && !std::is_move_assignable_v<immutable_map> );
+
+#ifndef NDEBUG
+	template <typename Map>
+	concept accepts_duplicate_values = requires {
+		typename std::integral_constant<
+			int,
+			Map{
+				{ test_enum::first, 1 },
+				{ test_enum::second, 2 },
+				{ test_enum::third, 3 },
+				{ test_enum::fourth, 1 },
+			}
+				.lookup_from_enum( test_enum::first )>;
+	};
+
+	static_assert( !accepts_duplicate_values<mclo::enum_bi_map_linear<test_enum, int>> );
+	static_assert( !accepts_duplicate_values<mclo::enum_bi_map_binary<test_enum, int>> );
+#endif
 }
 
 TEST_CASE( "BiMap" )
@@ -110,11 +166,40 @@ TEST_CASE( "lvalue range of string pairs, construct enum_bi_map, preserves calle
 	} };
 
 	const mclo::enum_bi_map<test_enum, std::string> map( source );
+	const mclo::enum_bi_map<test_enum, std::string> from_span( std::span{ source } );
 
 	CHECK( source[ 0 ].second == "alpha" );
 	CHECK( source[ 3 ].second == "delta" );
+	CHECK( from_span == map );
 	CHECK( map.lookup_from_enum( test_enum::second ) == "beta" );
 	CHECK( map.lookup_from_data( "gamma" ) == test_enum::third );
+}
+
+TEST_CASE( "rvalue array of move-only pairs, construct enum_bi_map, transfers ownership", "[enum_bi_map]" )
+{
+	using map_type = mclo::enum_bi_map<test_enum, std::unique_ptr<int>, test_enum::third>;
+	static_assert( !std::is_constructible_v<map_type, map_type::storage_type&> );
+	static_assert( !std::is_constructible_v<map_type, std::span<map_type::data_pair>> );
+	map_type::storage_type source{ {
+		{ test_enum::second, std::make_unique<int>( 2 ) },
+		{ test_enum::first, std::make_unique<int>( 1 ) },
+	} };
+	const auto* first = source[ 1 ].second.get();
+
+	const map_type map( std::move( source ) );
+
+	CHECK( map.lookup_from_enum( test_enum::first ).get() == first );
+	CHECK( map.lookup_from_data( map.lookup_from_enum( test_enum::second ) ) == test_enum::second );
+}
+
+TEST_CASE( "enum_bi_map with proxy equality, lookup and comparison, avoid throwing negation", "[enum_bi_map]" )
+{
+	using map_type = mclo::enum_bi_map_linear<test_enum, proxy_value, test_enum::third>;
+	constexpr map_type map{ { test_enum::first, proxy_value{ 1 } }, { test_enum::second, proxy_value{ 2 } } };
+	constexpr map_type other{ { test_enum::first, proxy_value{ 1 } }, { test_enum::second, proxy_value{ 3 } } };
+
+	STATIC_CHECK( map.lookup_from_data( proxy_value{ 2 } ) == test_enum::second );
+	STATIC_CHECK_FALSE( map == other );
 }
 
 TEST_CASE(

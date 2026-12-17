@@ -7,6 +7,20 @@ namespace
 {
 	constexpr int broadcast_value = 42;
 
+	struct explicit_copy
+	{
+		int m_value = 42;
+
+		constexpr explicit_copy() = default;
+		constexpr explicit explicit_copy( const explicit_copy& ) noexcept = default;
+
+		template <typename T>
+		constexpr explicit_copy( const T& )
+			: m_value( 0 )
+		{
+		}
+	};
+
 	template <typename T, std::size_t size>
 	constexpr bool are_equal( const std::array<T, size>& lhs, const std::array<T, size>& rhs )
 	{
@@ -22,6 +36,15 @@ TEST_CASE( "broadcast_array", "[array]" )
 
 	constexpr std::array arr = mclo::broadcast_array<5>( broadcast_value );
 	STATIC_CHECK( are_equal( arr, manual ) );
+}
+
+TEST_CASE( "explicit copy constructor, broadcast_array, selects direct copy over implicit conversion", "[array]" )
+{
+	constexpr explicit_copy value;
+
+	constexpr auto copies = mclo::broadcast_array<2>( value );
+
+	STATIC_CHECK( copies.back().m_value == value.m_value );
 }
 
 TEST_CASE( "join_arrays", "[array]" )

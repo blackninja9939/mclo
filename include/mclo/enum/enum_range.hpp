@@ -5,7 +5,6 @@
 #include "mclo/utility/to_underlying.hpp"
 
 #include <compare>
-#include <concepts>
 #include <cstddef>
 #include <iterator>
 #include <limits>
@@ -14,63 +13,6 @@
 
 namespace mclo
 {
-	namespace detail
-	{
-		template <std::integral T>
-		[[nodiscard]] constexpr bool is_safe_addition( const T lhs, const std::ptrdiff_t rhs ) noexcept
-		{
-			if constexpr ( std::is_unsigned_v<T> )
-			{
-				if ( rhs >= 0 )
-				{
-					return static_cast<std::size_t>( rhs )
-						<= static_cast<std::size_t>( std::numeric_limits<T>::max() - lhs );
-				}
-				const std::size_t magnitude = std::size_t{ 0 } - static_cast<std::size_t>( rhs );
-				return magnitude <= static_cast<std::size_t>( lhs );
-			}
-			else
-			{
-				using wider_t = std::conditional_t<( sizeof( T ) > sizeof( std::ptrdiff_t ) ), T, std::ptrdiff_t>;
-				const wider_t wide_lhs = static_cast<wider_t>( lhs );
-				const wider_t wide_rhs = static_cast<wider_t>( rhs );
-				if ( wide_rhs > 0 && wide_lhs > std::numeric_limits<wider_t>::max() - wide_rhs )
-				{
-					return false;
-				}
-				if ( wide_rhs < 0 && wide_lhs < std::numeric_limits<wider_t>::min() - wide_rhs )
-				{
-					return false;
-				}
-				const wider_t sum = wide_lhs + wide_rhs;
-				return sum >= std::numeric_limits<T>::min() && sum <= std::numeric_limits<T>::max();
-			}
-		}
-
-		template <typename TEnum>
-		constexpr TEnum enum_add( const TEnum value, const std::ptrdiff_t amount ) noexcept
-		{
-			using underlying_t = std::underlying_type_t<TEnum>;
-			const underlying_t underlying = mclo::to_underlying( value );
-			MCLO_DEBUG_ASSERT( is_safe_addition( underlying, amount ), "Addition would overflow" );
-			if constexpr ( std::is_unsigned_v<underlying_t> )
-			{
-				if ( amount >= 0 )
-				{
-					return static_cast<TEnum>( underlying + static_cast<underlying_t>( amount ) );
-				}
-				const std::size_t magnitude = std::size_t{ 0 } - static_cast<std::size_t>( amount );
-				return static_cast<TEnum>( underlying - static_cast<underlying_t>( magnitude ) );
-			}
-			else
-			{
-				using wider_t = std::
-					conditional_t<( sizeof( underlying_t ) > sizeof( std::ptrdiff_t ) ), underlying_t, std::ptrdiff_t>;
-				return static_cast<TEnum>( static_cast<wider_t>( underlying ) + static_cast<wider_t>( amount ) );
-			}
-		}
-	}
-
 	/// @brief A random-access iterator yielding successive enumerators of @p TEnum.
 	/// @details Traverses an enumeration by incrementing its underlying integer value, allowing enums to be used as a
 	/// range. Dereferencing returns the enumerator by value. Used by @ref enum_range.
@@ -78,10 +20,13 @@ namespace mclo
 	template <typename TEnum>
 	class enum_iterator
 	{
+		using underlying_type = std::underlying_type_t<TEnum>;
+		using unsigned_type = std::make_unsigned_t<std::common_type_t<underlying_type, std::ptrdiff_t>>;
+
 	public:
 		static_assert( std::is_enum_v<TEnum>, "TEnum must be an enumeration type" );
 
-		using iterator_category = std::random_access_iterator_tag;
+		using iterator_category = std::input_iterator_tag;
 		using iterator_concept = std::random_access_iterator_tag;
 		using difference_type = std::ptrdiff_t;
 		using value_type = TEnum;
@@ -93,28 +38,27 @@ namespace mclo
 		/// @brief Constructs an iterator referring to @p value.
 		/// @param value The enumerator the iterator points at.
 		constexpr explicit enum_iterator( const TEnum value ) noexcept
-			: m_value( value )
+			: m_value( mclo::to_underlying( value ) )
 		{
 		}
 
 		/// @brief Returns the current enumerator.
 		[[nodiscard]] constexpr reference operator*() const noexcept
 		{
-			return m_value;
+			return static_cast<TEnum>( m_value );
 		}
 
 		/// @brief Returns the enumerator @p diff positions away from the current one.
 		/// @param diff The signed offset to apply.
 		[[nodiscard]] constexpr reference operator[]( const difference_type diff ) const noexcept
 		{
-			return detail::enum_add( m_value, diff );
+			return *( *this + diff );
 		}
 
 		/// @brief Advances to the next enumerator.
 		constexpr enum_iterator& operator++() noexcept
 		{
-			add( 1 );
-			return *this;
+			return *this += 1;
 		}
 
 		/// @brief Advances to the next enumerator, returning the previous position.
@@ -128,8 +72,7 @@ namespace mclo
 		/// @brief Retreats to the previous enumerator.
 		constexpr enum_iterator& operator--() noexcept
 		{
-			add( -1 );
-			return *this;
+			return *this -= 1;
 		}
 
 		/// @brief Retreats to the previous enumerator, returning the previous position.
@@ -143,14 +86,20 @@ namespace mclo
 		/// @brief Advances the iterator by @p diff enumerators.
 		constexpr enum_iterator& operator+=( const difference_type diff ) noexcept
 		{
-			add( diff );
+			MCLO_DEBUG_ASSERT( can_offset( diff, false ), "Addition would overflow" );
+			m_value = static_cast<underlying_type>(
+				static_cast<unsigned_type>( m_value ) + static_cast<unsigned_type>( diff )
+			);
 			return *this;
 		}
 
 		/// @brief Retreats the iterator by @p diff enumerators.
 		constexpr enum_iterator& operator-=( const difference_type diff ) noexcept
 		{
-			add( -diff );
+			MCLO_DEBUG_ASSERT( can_offset( diff, true ), "Subtraction would overflow" );
+			m_value = static_cast<underlying_type>(
+				static_cast<unsigned_type>( m_value ) - static_cast<unsigned_type>( diff )
+			);
 			return *this;
 		}
 
@@ -183,20 +132,31 @@ namespace mclo
 			return temp;
 		}
 		/// @brief Returns the number of enumerators between @p lhs and @p rhs.
+		/// @pre The distance must be representable by @c difference_type.
 		[[nodiscard]] constexpr friend difference_type operator-(
 			const enum_iterator& lhs, const enum_iterator& rhs
 		) noexcept
 		{
-			return static_cast<difference_type>( lhs.m_value ) - static_cast<difference_type>( rhs.m_value );
+			return static_cast<difference_type>(
+				static_cast<unsigned_type>( lhs.m_value ) - static_cast<unsigned_type>( rhs.m_value )
+			);
 		}
 
 	private:
-		constexpr void add( const difference_type amount ) noexcept
+		[[nodiscard]] constexpr bool can_offset( const difference_type diff, const bool subtract ) const noexcept
 		{
-			m_value = detail::enum_add( m_value, amount );
+			using limits = std::numeric_limits<underlying_type>;
+			const unsigned_type value = static_cast<unsigned_type>( m_value );
+			const unsigned_type offset = static_cast<unsigned_type>( diff );
+			const unsigned_type magnitude = diff < 0 ? unsigned_type{ 0 } - offset : offset;
+			if ( ( diff < 0 ) != subtract )
+			{
+				return magnitude <= value - static_cast<unsigned_type>( limits::min() );
+			}
+			return magnitude <= static_cast<unsigned_type>( limits::max() ) - value;
 		}
 
-		TEnum m_value{};
+		underlying_type m_value{};
 	};
 
 	/// @brief Tag type selecting the exclusive-upper-bound constructor of @ref enum_range.
@@ -239,12 +199,14 @@ namespace mclo
 		/// @warning This constructor is inclusive, so passing @ref enum_size as @p last includes the sentinel value;
 		/// prefer the default or @ref exclusive_enum_range constructor in that case.
 		constexpr enum_range( const TEnum first, const TEnum last ) noexcept
-			: enum_range( exclusive_enum_range, first, detail::enum_add( last, 1 ) )
+			: m_begin( first )
+			, m_end( iterator( last ) + 1 )
 		{
+			MCLO_DEBUG_ASSERT( m_begin <= m_end, "Iterators must form a valid range" );
 			if constexpr ( mclo::has_enum_size<TEnum> )
 			{
 				MCLO_DEBUG_ASSERT(
-					last != enum_size<TEnum>,
+					mclo::to_underlying( last ) != mclo::to_underlying( enum_size<TEnum> ),
 					"This constructor is inclusive to its arguments, so passing in EnumSize will include it in the "
 					"range, this is likely an error, either use the default or exclusive_enum_range constructor"
 				);
@@ -258,7 +220,7 @@ namespace mclo
 			: m_begin( first )
 			, m_end( last )
 		{
-			MCLO_DEBUG_ASSERT( first <= last, "Iterators must form a valid range" );
+			MCLO_DEBUG_ASSERT( m_begin <= m_end, "Iterators must form a valid range" );
 		}
 
 		/// @brief Returns an iterator to the first enumerator in the range.

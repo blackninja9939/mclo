@@ -12,6 +12,7 @@
 #include <concepts>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <ranges>
 #include <stdexcept>
 #include <type_traits>
@@ -19,6 +20,35 @@
 
 namespace mclo
 {
+	namespace detail
+	{
+		template <typename Range>
+		struct enum_map_input
+		{
+			static constexpr bool move_elements =
+				!std::ranges::borrowed_range<Range> && !std::ranges::view<std::remove_cvref_t<Range>>;
+			using iterator = std::conditional_t<
+				move_elements,
+				std::move_iterator<std::ranges::iterator_t<Range>>,
+				std::ranges::iterator_t<Range>>;
+			using sentinel = std::conditional_t<
+				move_elements,
+				std::move_sentinel<std::ranges::sentinel_t<Range>>,
+				std::ranges::sentinel_t<Range>>;
+			using reference = std::iter_reference_t<iterator>;
+
+			static constexpr iterator begin( Range& range )
+			{
+				return iterator( std::ranges::begin( range ) );
+			}
+
+			static constexpr sentinel end( Range& range )
+			{
+				return sentinel( std::ranges::end( range ) );
+			}
+		};
+	}
+
 	/// @brief A random-access iterator over an @ref enum_map, yielding key/value pairs.
 	/// @details Adapts an underlying value-container iterator, pairing each element with the enumerator whose index it
 	/// occupies. Dereferencing produces a @c std::pair of the enumerator key and a reference to the value.
@@ -33,7 +63,7 @@ namespace mclo
 		using wrapped_traits = std::iterator_traits<TWrappedIterator>;
 
 	public:
-		using iterator_category = std::random_access_iterator_tag;
+		using iterator_category = std::input_iterator_tag;
 		using iterator_concept = std::random_access_iterator_tag;
 		using difference_type = typename wrapped_traits::difference_type;
 		using key_type = TEnum;
@@ -196,6 +226,7 @@ namespace mclo
 	/// @details Backed by a @c std::array indexed directly by the enumerator's underlying value, giving O(1) access
 	/// with no hashing or allocation. Every key in [0, @p SizeEnum) always has a value, so there is no insertion or
 	/// erasure; it behaves like an array keyed by an enumeration.
+	/// If a range element converts to both a key/value pair and a mapped value, it is treated as a pair.
 	/// @tparam TEnum The enumeration key type; must be an enumeration.
 	/// @tparam TValue The mapped value type.
 	/// @tparam SizeEnum The number of keys, defaulting to @ref enum_size for @p TEnum.
@@ -223,6 +254,17 @@ namespace mclo
 		using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 		using pair_type = std::pair<key_type, value_type>;
 
+	private:
+		template <typename From>
+		static constexpr bool accepts_pair = std::is_default_constructible_v<value_type>
+			&& ( std::is_move_assignable_v<value_type> || std::is_copy_assignable_v<value_type> )
+			&& std::convertible_to<From, pair_type>;
+
+		template <typename From>
+		static constexpr bool accepts_value = !accepts_pair<From> && std::is_default_constructible_v<value_type>
+			&& std::convertible_to<From, value_type> && std::is_assignable_v<reference, From>;
+
+	public:
 		/// @brief Constructs a map with every value default-initialised.
 		constexpr enum_map() = default;
 
@@ -233,12 +275,13 @@ namespace mclo
 		constexpr enum_map& operator=( enum_map&& other ) = default;
 
 		/// @brief Constructs a map with every value initialised to a copy of @p fill_value.
+		/// @details A single mapped value is treated as a fill value even when it is itself a range.
 		/// @param fill_value The value broadcast to every key.
 		constexpr explicit enum_map(
 			const_reference fill_value
 		) noexcept( std::is_nothrow_copy_constructible_v<value_type> )
 			requires( max_size != 1 )
-			: m_container( mclo::broadcast_array<max_size>( fill_value ) )
+			: m_container( mclo::broadcast_array<max_size, value_type>( fill_value ) )
 		{
 		}
 
@@ -246,36 +289,19 @@ namespace mclo
 		/// @param first Iterator to the first pair.
 		/// @param last Sentinel marking the end of the pairs.
 		template <std::input_iterator It, std::sentinel_for<It> Sentinel>
-			requires( std::convertible_to<std::iter_reference_t<It>, pair_type> )
+			requires accepts_pair<std::iter_reference_t<It>>
 		constexpr enum_map( It first, Sentinel last )
 		{
-			while ( first != last )
+			for ( ; first != last; ++first )
 			{
-				pair_type pair = *first++;
-				operator[]( pair.first ) = std::move( pair.second );
-			}
-		}
-
-		/// @brief Constructs a map from a range of key/value pairs, assigning each value to its key.
-		/// @param range The range of pairs.
-		template <std::ranges::input_range Range>
-			requires(
-				!std::same_as<std::remove_cvref_t<Range>, enum_map>
-				&& std::convertible_to<std::ranges::range_reference_t<Range>, pair_type>
-			)
-		constexpr explicit enum_map( Range&& range )
-		{
-			for ( auto&& entry : range )
-			{
-				if constexpr ( std::is_lvalue_reference_v<Range> )
+				pair_type pair = *first;
+				if constexpr ( std::is_move_assignable_v<value_type> )
 				{
-					pair_type pair = entry;
 					operator[]( pair.first ) = std::move( pair.second );
 				}
 				else
 				{
-					pair_type pair = std::move( entry );
-					operator[]( pair.first ) = std::move( pair.second );
+					operator[]( pair.first ) = std::as_const( pair.second );
 				}
 			}
 		}
@@ -283,6 +309,7 @@ namespace mclo
 		/// @brief Constructs a map from an initializer list of key/value pairs.
 		/// @param init_list The pairs to assign.
 		constexpr enum_map( const std::initializer_list<pair_type> init_list )
+			requires accepts_pair<const pair_type&>
 			: enum_map( init_list.begin(), init_list.end() )
 		{
 		}
@@ -292,7 +319,7 @@ namespace mclo
 		/// @param last Sentinel marking the end of the values.
 		/// @pre The range must contain no more than @ref size() values.
 		template <std::input_iterator It, std::sentinel_for<It> Sentinel>
-			requires( std::convertible_to<std::iter_reference_t<It>, value_type> )
+			requires accepts_value<std::iter_reference_t<It>>
 		constexpr enum_map( It first, Sentinel last )
 		{
 			if constexpr ( std::sized_sentinel_for<Sentinel, It> )
@@ -310,41 +337,45 @@ namespace mclo
 			}
 		}
 
-		/// @brief Constructs a map by copying values, in key order, from a range.
+		/// @brief Constructs a map from a range of key/value pairs, assigning each value to its key.
+		/// @details Lvalues, views and borrowed ranges preserve the iterator's reference category.
+		/// Other rvalue ranges are consumed through move iterators.
+		/// @param range The range of pairs.
+		template <std::ranges::input_range Range>
+			requires(
+				!std::same_as<std::remove_cvref_t<Range>, enum_map>
+				&& !std::same_as<std::remove_cvref_t<Range>, std::remove_cv_t<value_type>>
+				&& accepts_pair<typename detail::enum_map_input<Range>::reference>
+			)
+		constexpr explicit enum_map( Range&& range )
+			: enum_map( detail::enum_map_input<Range>::begin( range ), detail::enum_map_input<Range>::end( range ) )
+		{
+		}
+
+		/// @brief Constructs a map from a range of values in key order.
+		/// @details Lvalues, views and borrowed ranges preserve the iterator's reference category.
+		/// Other rvalue ranges are consumed through move iterators.
 		/// @param range The range of values.
 		/// @pre The range must contain no more than @ref size() values.
 		template <std::ranges::input_range Range>
 			requires(
 				!std::same_as<std::remove_cvref_t<Range>, enum_map>
-				&& std::convertible_to<std::ranges::range_reference_t<Range>, value_type>
+				&& !std::same_as<std::remove_cvref_t<Range>, std::remove_cv_t<value_type>>
+				&& accepts_value<typename detail::enum_map_input<Range>::reference>
 			)
 		constexpr explicit enum_map( Range&& range )
+			: enum_map( detail::enum_map_input<Range>::begin( range ), detail::enum_map_input<Range>::end( range ) )
 		{
-			if constexpr ( std::ranges::sized_range<Range> )
-			{
-				MCLO_DEBUG_ASSERT(
-					std::ranges::size( range ) <= max_size, "Range size is larger than this container's max size"
-				);
-			}
-			size_type index = 0;
-			for ( auto&& entry : range )
-			{
-				MCLO_DEBUG_ASSERT( index < max_size, "Range size is larger than this container's max size" );
-				if constexpr ( std::is_lvalue_reference_v<Range> )
-				{
-					m_container[ index++ ] = entry;
-				}
-				else
-				{
-					m_container[ index++ ] = std::move( entry );
-				}
-			}
 		}
 
 		/// @brief Constructs a map from exactly one value per key, in key order.
 		/// @param args One argument for each key, used to construct the corresponding value.
 		template <typename... Ts>
-			requires( sizeof...( Ts ) == max_size && ( std::constructible_from<value_type, Ts> && ... ) )
+			requires(
+				sizeof...( Ts ) == max_size
+				&& ( max_size != 1 || ( !std::same_as<std::remove_cvref_t<Ts>, enum_map> && ... ) )
+				&& ( std::constructible_from<value_type, Ts> && ... )
+			)
 		constexpr enum_map( Ts&&... args ) noexcept( ( std::is_nothrow_constructible_v<value_type, Ts> && ... ) )
 			: m_container{ static_cast<value_type>( std::forward<Ts>( args ) )... }
 		{
@@ -412,7 +443,10 @@ namespace mclo
 		/// @brief Swaps the contents of this map with @p other.
 		constexpr void swap( enum_map& other ) noexcept( std::is_nothrow_swappable_v<value_type> )
 		{
-			m_container.swap( other.m_container );
+			if ( this != std::addressof( other ) )
+			{
+				m_container.swap( other.m_container );
+			}
 		}
 
 		/// @brief Swaps the contents of @p lhs and @p rhs.
