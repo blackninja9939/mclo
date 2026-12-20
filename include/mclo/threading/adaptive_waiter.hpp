@@ -23,15 +23,13 @@ namespace mclo
 		/// @brief Performs a single adaptive backoff step, escalating from spinning to yielding over successive calls.
 		void wait() noexcept
 		{
-			if ( m_spin_count_target <= max_spin_count )
+			if ( m_spin_count <= max_spin_count )
 			{
-				do
+				for ( std::uint32_t i = 0; i < m_spin_count; ++i )
 				{
 					thread_pause();
-					++m_spin_count;
 				}
-				while ( m_spin_count < m_spin_count_target );
-				m_spin_count_target *= 2;
+				m_spin_count *= 2;
 			}
 			else
 			{
@@ -44,7 +42,6 @@ namespace mclo
 
 		static constexpr std::uint32_t max_spin_count = 1024;
 
-		std::uint32_t m_spin_count = 0;
-		std::uint32_t m_spin_count_target = 1;
+		std::uint32_t m_spin_count = 1;
 	};
 }
