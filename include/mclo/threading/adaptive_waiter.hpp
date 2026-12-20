@@ -40,7 +40,8 @@ namespace mclo
 	private:
 		void yield() noexcept;
 
-		static constexpr std::uint32_t max_spin_count = 1024;
+		// 1 + 2 + ... + 512 = 1023 total pauses
+		static constexpr std::uint32_t max_spin_count = 512;
 
 		std::uint32_t m_spin_count = 1;
 	};
