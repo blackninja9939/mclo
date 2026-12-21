@@ -62,6 +62,9 @@ namespace mclo
 		{
 			return;
 		}
+#if MCLO_ASAN_ENABLED
+		poison_from( m_head, m_head->begin() );
+#endif
 		m_current_chunk = m_head;
 		m_current = m_head->begin();
 		m_end = m_head->end();
@@ -113,6 +116,9 @@ namespace mclo
 		while ( head )
 		{
 			chunk* const next = head->m_next;
+#if MCLO_ASAN_ENABLED
+			asan_unpoison_memory_region( head->begin(), head->m_size );
+#endif
 			const std::size_t total_size = sizeof( chunk ) + head->m_size;
 			::operator delete( head, total_size, std::align_val_t{ alignof( chunk ) } );
 			head = next;
@@ -129,6 +135,34 @@ namespace mclo
 #endif
 	}
 
+#if MCLO_ASAN_ENABLED
+	void memory_arena::poison_from( chunk* const start_chunk, std::byte* const start_pos ) noexcept
+	{
+		if ( !start_chunk || !m_current_chunk )
+		{
+			return;
+		}
+
+		if ( start_chunk == m_current_chunk )
+		{
+			poison_tail( start_pos, m_current, m_current_chunk->end() );
+			return;
+		}
+
+		poison_tail( start_pos, start_chunk->m_used, start_chunk->end() );
+		start_chunk->m_used = start_chunk->begin();
+
+		for ( chunk* c = start_chunk->m_next; c != m_current_chunk; c = c->m_next )
+		{
+			poison_tail( c->begin(), c->m_used, c->end() );
+			c->m_used = c->begin();
+		}
+
+		poison_tail( m_current_chunk->begin(), m_current, m_current_chunk->end() );
+		m_current_chunk->m_used = m_current_chunk->begin();
+	}
+#endif
+
 	memory_arena::chunk* memory_arena::allocate_chunk( const std::size_t size )
 	{
 		constexpr std::size_t max_chunk_data = std::numeric_limits<std::size_t>::max() - sizeof( chunk );
@@ -139,7 +173,12 @@ namespace mclo
 
 		const std::size_t total_size = sizeof( chunk ) + size;
 		void* const raw = ::operator new( total_size, std::align_val_t{ alignof( chunk ) } );
-		return std::construct_at( static_cast<chunk*>( raw ), nullptr, size );
+		chunk* const created = std::construct_at( static_cast<chunk*>( raw ), nullptr, size );
+#if MCLO_ASAN_ENABLED
+		created->m_used = created->begin();
+		asan_poison_memory_region( created->begin(), created->m_size );
+#endif
+		return created;
 	}
 
 	void* memory_arena::allocate_slow( const std::size_t size, const std::size_t alignment )
@@ -160,6 +199,9 @@ namespace mclo
 
 				if ( padding <= space && size <= ( space - padding ) )
 				{
+#if MCLO_ASAN_ENABLED
+					m_current_chunk->m_used = m_current;
+#endif
 					// Splice candidate right after m_current_chunk so skipped chunks stay reusable later in this epoch.
 					if ( prev != m_current_chunk )
 					{
@@ -173,6 +215,9 @@ namespace mclo
 					m_end = end;
 #ifndef NDEBUG
 					++m_chunk_depth;
+#endif
+#if MCLO_ASAN_ENABLED
+					asan_unpoison_memory_region( result, size );
 #endif
 					return result;
 				}
@@ -205,6 +250,9 @@ namespace mclo
 		}
 		else
 		{
+#if MCLO_ASAN_ENABLED
+			m_current_chunk->m_used = m_current;
+#endif
 			// Splice right after m_current_chunk so any smaller skipped chunks remain after it for later reuse.
 			new_chunk->m_next = m_current_chunk->m_next;
 			m_current_chunk->m_next = new_chunk;
@@ -221,6 +269,9 @@ namespace mclo
 		std::byte* const result = begin + padding;
 		m_current = result + size;
 		m_end = new_chunk->end();
+#if MCLO_ASAN_ENABLED
+		asan_unpoison_memory_region( result, size );
+#endif
 		return result;
 	}
 }

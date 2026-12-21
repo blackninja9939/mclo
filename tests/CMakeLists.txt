@@ -108,7 +108,7 @@ target_link_libraries( tests PRIVATE Catch2::Catch2WithMain mclo mclo_compile_op
 
 # A small shared library loaded at runtime by the shared_library tests
 add_library( test_module SHARED "test_module/test_module.cpp" )
-target_link_libraries( test_module PRIVATE mclo )
+target_link_libraries( test_module PRIVATE mclo mclo_compile_options )
 add_dependencies( tests test_module )
 target_compile_definitions( tests PRIVATE TEST_MODULE_PATH="$<TARGET_FILE:test_module>" )
 

@@ -8,6 +8,7 @@
 
 #include "mclo/container/small_vector.hpp"
 #include "mclo/container/span.hpp"
+#include "mclo/debug/asan.hpp"
 
 #include <array>
 #include <ranges>
@@ -1512,3 +1513,153 @@ TEST_CASE(
 		CHECK( vec.capacity() == 4 );
 	}
 }
+
+#if MCLO_ASAN_ENABLED
+TEST_CASE(
+	"small_vector under ASan, inline storage operations, poison unused capacity and preserve adjacent fields",
+	"[small_vector][asan]"
+)
+{
+	SECTION( "push_back pop_back erase and clear update inline poison boundary" )
+	{
+		mclo::small_vector<std::uint64_t, 4> vec;
+		CHECK( mclo::asan_address_is_poisoned( vec.data() ) );
+
+		vec.push_back( 1 );
+		vec.push_back( 2 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 2 * sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 2 ) );
+
+		vec.pop_back();
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 1 ) );
+
+		vec.push_back( 3 );
+		vec.push_back( 4 );
+		vec.erase( vec.begin() );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 2 * sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 2 ) );
+
+		vec.clear();
+		CHECK( mclo::asan_address_is_poisoned( vec.data() ) );
+	}
+
+	SECTION( "unaligned byte capacity does not poison adjacent struct member" )
+	{
+		struct wrapper
+		{
+			mclo::small_vector<std::byte, 5> vec;
+			std::uint32_t neighbor = 0x12345678;
+		};
+
+		wrapper w;
+		w.vec.push_back( std::byte{ 0xAA } );
+		w.vec.push_back( std::byte{ 0xBB } );
+
+		CHECK( mclo::asan_region_is_poisoned( w.vec.data(), 2 ) == nullptr );
+		CHECK_FALSE( mclo::asan_address_is_poisoned( &w.neighbor ) );
+		CHECK( w.neighbor == 0x12345678 );
+	}
+}
+
+TEST_CASE(
+	"small_vector under ASan, heap transitions move and swap, maintain poisoned tails on active storage",
+	"[small_vector][asan]"
+)
+{
+	SECTION( "inline to heap and shrink_to_fit back to inline" )
+	{
+		mclo::small_vector<std::uint64_t, 4> vec{ 1, 2 };
+		vec.reserve( 16 );
+
+		REQUIRE( vec.capacity() >= 16 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 2 * sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 2 ) );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + vec.capacity() - 1 ) );
+
+		vec.shrink_to_fit();
+
+		CHECK( vec.capacity() == 4 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 2 * sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 2 ) );
+	}
+
+	SECTION( "swap between inline and heap vectors preserves annotations on both" )
+	{
+		mclo::small_vector<std::uint64_t, 4> inline_vec{ 10 };
+		mclo::small_vector<std::uint64_t, 4> heap_vec{ 1, 2, 3, 4, 5 };
+		REQUIRE( heap_vec.capacity() > 5 );
+
+		inline_vec.swap( heap_vec );
+
+		CHECK( mclo::asan_region_is_poisoned( inline_vec.data(), 5 * sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( inline_vec.data() + 5 ) );
+		CHECK( mclo::asan_region_is_poisoned( heap_vec.data(), sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( heap_vec.data() + 1 ) );
+	}
+
+	SECTION( "move construction from heap vector transfers annotations and re-poisons source inline storage" )
+	{
+		mclo::small_vector<std::uint64_t, 4> src{ 1, 2, 3, 4, 5 };
+		REQUIRE( src.capacity() > 5 );
+
+		mclo::small_vector<std::uint64_t, 4> dst( std::move( src ) );
+
+		CHECK( mclo::asan_region_is_poisoned( dst.data(), 5 * sizeof( std::uint64_t ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( dst.data() + 5 ) );
+		CHECK( src.empty() );
+		CHECK( mclo::asan_address_is_poisoned( src.data() ) );
+	}
+}
+
+TEST_CASE(
+	"small_vector under ASan, throwing construction during in-place growth, restores poisoned tail",
+	"[small_vector][asan]"
+)
+{
+	mclo::small_vector<throwing_conversion<false>, 8> vec;
+	vec.emplace_back( 1 );
+	vec.emplace_back( 2 );
+
+	SECTION( "emplace_back throw restores poisoned slot" )
+	{
+		CHECK_THROWS_AS( vec.emplace_back( 9 ), std::invalid_argument );
+
+		CHECK( vec.size() == 2 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 2 * sizeof( throwing_conversion<false> ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 2 ) );
+	}
+
+	SECTION( "range insert throw restores poisoned slots" )
+	{
+		// Use heap storage so Clang's __asan_handle_no_return stack-unpoisoning during unwind does not mask rollback.
+		vec.reserve( 16 );
+		const std::array<int, 3> values{ 3, 9, 4 };
+
+		CHECK_THROWS_AS( vec.insert( vec.begin() + 1, values.begin(), values.end() ), std::invalid_argument );
+
+		CHECK( vec.size() == 2 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 2 * sizeof( throwing_conversion<false> ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 2 ) );
+	}
+}
+
+TEST_CASE(
+	"nested small_vector under ASan, grow across inline and heap storage, preserves inner and outer annotations",
+	"[small_vector][asan]"
+)
+{
+	mclo::small_vector<mclo::small_vector<std::uint64_t, 4>, 2> outer;
+	outer.emplace_back().push_back( 11 );
+	outer.emplace_back().push_back( 22 );
+	outer.emplace_back().push_back( 33 );
+	outer.emplace_back().push_back( 44 ); // 1.5x growth from 2 -> 3 -> 4+, reserve ensures unused tail
+
+	outer.reserve( outer.size() + 2 );
+	REQUIRE( outer.capacity() > outer.size() );
+	CHECK( mclo::asan_address_is_poisoned( outer.data() + outer.size() ) );
+	CHECK( mclo::asan_region_is_poisoned( outer[ 0 ].data(), sizeof( std::uint64_t ) ) == nullptr );
+	CHECK( mclo::asan_address_is_poisoned( outer[ 0 ].data() + 1 ) );
+	CHECK( outer[ 3 ][ 0 ] == 44 );
+}
+#endif

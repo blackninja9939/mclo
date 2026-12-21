@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mclo/debug/asan.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/memory/page_size.hpp"
 #include "mclo/memory/virtual_memory.hpp"
@@ -133,6 +134,7 @@ namespace mclo
 		~virtual_vector()
 		{
 			clear();
+			annotate_page_range( 0, m_committed_bytes, false );
 		}
 
 		/// @brief Accesses the element at @p index with bounds checking.
@@ -363,11 +365,13 @@ namespace mclo
 			if ( keep_bytes < m_committed_bytes )
 			{
 				const size_type to_decommit = m_committed_bytes - keep_bytes;
+				annotate_page_range( keep_bytes, to_decommit, false );
 				if ( !m_region.decommit( keep_bytes, to_decommit ) )
 				{
 					// A failed protection change can affect part of the range. Only retain writable capacity.
 					if ( m_region.commit( keep_bytes, to_decommit ) )
 					{
+						annotate_page_range( keep_bytes, to_decommit, true );
 						return;
 					}
 				}
@@ -381,8 +385,10 @@ namespace mclo
 		{
 			if ( m_size > 0 )
 			{
+				const size_type old_size = m_size;
 				std::destroy( data(), data() + m_size );
 				m_size = 0;
+				annotate_contiguous_container( old_size, 0 );
 			}
 		}
 
@@ -432,8 +438,10 @@ namespace mclo
 		void pop_back() noexcept
 		{
 			MCLO_DEBUG_ASSERT( m_size > 0, "virtual_vector is empty" );
+			const size_type old_size = m_size;
 			--m_size;
 			std::destroy_at( data() + m_size );
+			annotate_contiguous_container( old_size, m_size );
 		}
 
 		/// @brief Resizes the vector to contain @p count elements, value-initializing any newly added elements.
@@ -446,8 +454,10 @@ namespace mclo
 		{
 			if ( count < m_size )
 			{
+				const size_type old_size = m_size;
 				std::destroy( data() + count, data() + m_size );
 				m_size = count;
+				annotate_contiguous_container( old_size, count );
 			}
 			else if ( count > m_size )
 			{
@@ -469,8 +479,10 @@ namespace mclo
 		{
 			if ( count < m_size )
 			{
+				const size_type old_size = m_size;
 				std::destroy( data() + count, data() + m_size );
 				m_size = count;
+				annotate_contiguous_container( old_size, count );
 			}
 			else if ( count > m_size )
 			{
@@ -500,6 +512,76 @@ namespace mclo
 		}
 
 	private:
+#if MCLO_ASAN_ENABLED
+		void annotate_contiguous_container( const size_type old_size, const size_type new_size ) const noexcept
+		{
+			if ( m_committed_bytes > 0 )
+			{
+				const std::byte* const beg = m_region.data();
+				asan_annotate_contiguous_container(
+					beg, beg + m_committed_bytes, beg + old_size * sizeof( T ), beg + new_size * sizeof( T )
+				);
+			}
+		}
+
+		void annotate_page_range( const size_type offset, const size_type bytes, const bool poison ) const noexcept
+		{
+			if ( bytes > 0 )
+			{
+				const std::byte* const beg = m_region.data() + offset;
+				const std::byte* const end = beg + bytes;
+				asan_annotate_contiguous_container( beg, end, poison ? end : beg, poison ? beg : end );
+			}
+		}
+
+		struct [[nodiscard]] asan_grow_guard
+		{
+			virtual_vector* vec;
+			const size_type old_size;
+			const size_type target_size;
+
+			asan_grow_guard( virtual_vector* const v, const size_type target ) noexcept
+				: vec( v )
+				, old_size( v->m_size )
+				, target_size( target )
+			{
+				vec->annotate_contiguous_container( old_size, target_size );
+			}
+
+			~asan_grow_guard()
+			{
+				if ( vec )
+				{
+					vec->annotate_contiguous_container( target_size, old_size );
+				}
+			}
+
+			void release() noexcept
+			{
+				vec = nullptr;
+			}
+		};
+#else
+		static constexpr void annotate_contiguous_container( size_type, size_type ) noexcept
+		{
+		}
+
+		static constexpr void annotate_page_range( size_type, size_type, bool ) noexcept
+		{
+		}
+
+		struct [[nodiscard]] asan_grow_guard
+		{
+			constexpr asan_grow_guard( virtual_vector*, size_type ) noexcept
+			{
+			}
+
+			static constexpr void release() noexcept
+			{
+			}
+		};
+#endif
+
 		struct [[nodiscard]] commit_guard
 		{
 			virtual_vector* vec;
@@ -511,6 +593,7 @@ namespace mclo
 				{
 					// Recommit before reuse even if the OS cannot reclaim the pages during unwinding.
 					const size_type added = std::exchange( vec->m_committed_bytes, old_bytes ) - old_bytes;
+					vec->annotate_page_range( old_bytes, added, false );
 					( void )vec->m_region.decommit( old_bytes, added );
 				}
 			}
@@ -528,13 +611,17 @@ namespace mclo
 			{
 				const size_type old_bytes = m_committed_bytes;
 				ensure_committed_for( count );
-				commit_guard rollback{ this, old_bytes };
+				commit_guard commit_rollback{ this, old_bytes };
+				asan_grow_guard asan_rollback{ this, count };
 				construct( end(), data() + count );
-				rollback.release();
+				asan_rollback.release();
+				commit_rollback.release();
 			}
 			else
 			{
+				asan_grow_guard asan_rollback{ this, count };
 				construct( end(), data() + count );
+				asan_rollback.release();
 			}
 			m_size = count;
 		}
@@ -569,6 +656,7 @@ namespace mclo
 				throw std::bad_alloc();
 			}
 
+			annotate_page_range( m_committed_bytes, to_commit, true );
 			m_committed_bytes += to_commit;
 		}
 

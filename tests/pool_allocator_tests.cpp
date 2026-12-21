@@ -3,6 +3,7 @@
 #include "test_alignment.hpp"
 
 #include "mclo/allocator/pool_allocator.hpp"
+#include "mclo/debug/asan.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -233,3 +234,53 @@ TEST_CASE(
 
 	CHECK_FALSE( corruption_detected.load() );
 }
+
+#if MCLO_ASAN_ENABLED
+TEST_CASE(
+	"memory_pool under ASan, allocate and deallocate, poisons free chunks and chunk tails",
+	"[allocator][pool_allocator][asan]"
+)
+{
+	mclo::memory_pool pool( 2, 32, 8 );
+
+	SECTION( "partial chunk allocation unpoisons requested bytes and leaves chunk tail poisoned" )
+	{
+		auto* const ptr = static_cast<std::byte*>( pool.allocate( 16, 8 ) );
+		REQUIRE( ptr != nullptr );
+
+		CHECK( mclo::asan_region_is_poisoned( ptr, 16 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( ptr + 16 ) );
+
+		pool.deallocate( ptr, 16, 8 );
+	}
+
+	SECTION( "deallocate poisons chunk and subsequent allocate unpoisons reused chunk" )
+	{
+		auto* const ptr = static_cast<std::byte*>( pool.allocate( 16, 8 ) );
+		REQUIRE( ptr != nullptr );
+
+		pool.deallocate( ptr, 16, 8 );
+
+		CHECK( mclo::asan_address_is_poisoned( ptr ) );
+		CHECK( mclo::asan_address_is_poisoned( ptr + 15 ) );
+
+		auto* const reused = static_cast<std::byte*>( pool.allocate( 32, 8 ) );
+		REQUIRE( reused != nullptr );
+
+		CHECK( reused == ptr );
+		CHECK( mclo::asan_region_is_poisoned( reused, 32 ) == nullptr );
+
+		pool.deallocate( reused, 32, 8 );
+	}
+
+	SECTION( "zero-sized allocation stays poisoned and deallocates cleanly" )
+	{
+		auto* const ptr = static_cast<std::byte*>( pool.allocate( 0, 8 ) );
+		REQUIRE( ptr != nullptr );
+
+		CHECK( mclo::asan_address_is_poisoned( ptr ) );
+
+		pool.deallocate( ptr, 0, 8 );
+	}
+}
+#endif

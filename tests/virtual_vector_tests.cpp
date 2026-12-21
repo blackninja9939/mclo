@@ -3,6 +3,7 @@
 
 #include "mclo/container/span.hpp"
 #include "mclo/container/virtual_vector.hpp"
+#include "mclo/debug/asan.hpp"
 #include "mclo/memory/page_size.hpp"
 #include "mclo/platform/os_detection.hpp"
 
@@ -674,3 +675,96 @@ TEST_CASE( "virtual_vector, equality and three-way comparisons, compare lexicogr
 
 	CHECK( ( la <=> lb ) == std::weak_ordering::less );
 }
+
+#if MCLO_ASAN_ENABLED
+TEST_CASE(
+	"virtual_vector under ASan, reserve grow shrink and clear, poisons committed unused tail with byte precision",
+	"[virtual_vector][asan]"
+)
+{
+	const std::size_t ps = mclo::page_size();
+	mclo::virtual_vector<std::byte> vec( ps * 2, ps );
+
+	SECTION( "reserve commits pages while keeping entire committed range poisoned" )
+	{
+		vec.reserve( 100 );
+
+		REQUIRE( vec.committed_bytes() == ps );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() ) );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + ps - 1 ) );
+	}
+
+	SECTION( "resize push_back pop_back and clear update poison boundary with byte precision" )
+	{
+		vec.resize( 5, std::byte{ 0x11 } );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 5 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 5 ) );
+
+		vec.push_back( std::byte{ 0x22 } );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 6 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 6 ) );
+
+		vec.pop_back();
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 5 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 5 ) );
+
+		vec.clear();
+		CHECK( mclo::asan_address_is_poisoned( vec.data() ) );
+	}
+
+	SECTION( "grow across page boundary then shrink and shrink_to_fit preserves poisoned tail" )
+	{
+		vec.resize( ps + 7, std::byte{ 0x33 } );
+		REQUIRE( vec.committed_bytes() == ps * 2 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), ps + 7 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + ps + 7 ) );
+
+		vec.resize( 3 );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 3 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 3 ) );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + ps ) );
+
+		vec.shrink_to_fit();
+		CHECK( vec.committed_bytes() == ps );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 3 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 3 ) );
+	}
+}
+
+TEST_CASE(
+	"virtual_vector under ASan, throwing construction during growth, restores poisoned tail", "[virtual_vector][asan]"
+)
+{
+	const std::size_t ps = mclo::page_size();
+	const std::size_t per_page = ps / sizeof( throwing_on_nth );
+	throw_state_guard guard( -1 );
+	mclo::virtual_vector<throwing_on_nth> vec( per_page * 2, ps );
+	vec.resize( 3 );
+	CHECK( mclo::asan_region_is_poisoned( vec.data(), 3 * sizeof( throwing_on_nth ) ) == nullptr );
+	CHECK( mclo::asan_address_is_poisoned( vec.data() + 3 ) );
+
+	SECTION( "throw within already-committed page restores poisoned tail" )
+	{
+		throwing_on_nth::s_remaining_before_throw = 2;
+
+		CHECK_THROWS_AS( vec.resize( 8 ), std::runtime_error );
+
+		CHECK( vec.size() == 3 );
+		CHECK( vec.committed_bytes() == ps );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 3 * sizeof( throwing_on_nth ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 3 ) );
+	}
+
+	SECTION( "throw across newly committed page decommits and restores poisoned tail" )
+	{
+		throwing_on_nth::s_remaining_before_throw = static_cast<int>( per_page ) + 1;
+
+		CHECK_THROWS_AS( vec.resize( per_page + 5 ), std::runtime_error );
+
+		CHECK( vec.size() == 3 );
+		CHECK( vec.committed_bytes() == ps );
+		CHECK( mclo::asan_region_is_poisoned( vec.data(), 3 * sizeof( throwing_on_nth ) ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( vec.data() + 3 ) );
+	}
+}
+#endif

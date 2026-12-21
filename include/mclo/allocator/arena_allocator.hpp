@@ -1,7 +1,12 @@
 #pragma once
 
+#include "mclo/debug/asan.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/numeric/pow2.hpp"
+
+#if MCLO_ASAN_ENABLED
+#include "mclo/numeric/align.hpp"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -145,6 +150,9 @@ namespace mclo
 			{
 				std::byte* const result = m_current + padding;
 				m_current = result + size;
+#if MCLO_ASAN_ENABLED
+				asan_unpoison_memory_region( result, size );
+#endif
 				return result;
 			}
 
@@ -181,8 +189,21 @@ namespace mclo
 			{
 				if ( is_at_tip )
 				{
-					m_current = static_cast<std::byte*>( ptr ) + new_size;
+					std::byte* const new_end = static_cast<std::byte*>( ptr ) + new_size;
+#if MCLO_ASAN_ENABLED
+					if ( new_size < old_size )
+					{
+						poison_tail( new_end, m_current, m_end );
+					}
+#endif
+					m_current = new_end;
 				}
+#if MCLO_ASAN_ENABLED
+				else if ( new_size < old_size )
+				{
+					asan_poison_memory_region( static_cast<std::byte*>( ptr ) + new_size, old_size - new_size );
+				}
+#endif
 				return true;
 			}
 
@@ -198,6 +219,9 @@ namespace mclo
 				return false;
 			}
 
+#if MCLO_ASAN_ENABLED
+			asan_unpoison_memory_region( m_current, delta );
+#endif
 			m_current += delta;
 			return true;
 		}
@@ -230,6 +254,9 @@ namespace mclo
 			{
 				if ( m_head )
 				{
+#if MCLO_ASAN_ENABLED
+					poison_from( m_head, m_head->begin() );
+#endif
 					m_current_chunk = m_head;
 					m_current = m_head->begin();
 					m_end = m_head->end();
@@ -255,6 +282,9 @@ namespace mclo
 				"Mark does not point within its chunk bounds"
 			);
 
+#if MCLO_ASAN_ENABLED
+			poison_from( saved_mark.m_chunk, saved_mark.m_current );
+#endif
 			m_current_chunk = saved_mark.m_chunk;
 			m_current = saved_mark.m_current;
 			m_end = saved_mark.m_chunk->end();
@@ -284,6 +314,9 @@ namespace mclo
 		{
 			chunk* m_next = nullptr;
 			std::size_t m_size = 0;
+#if MCLO_ASAN_ENABLED
+			std::byte* m_used = nullptr;
+#endif
 
 			[[nodiscard]] std::byte* begin() noexcept
 			{
@@ -294,6 +327,23 @@ namespace mclo
 				return begin() + m_size;
 			}
 		};
+
+#if MCLO_ASAN_ENABLED
+		static void poison_tail( std::byte* const from, std::byte* const used, std::byte* const chunk_end ) noexcept
+		{
+			if ( used > from )
+			{
+				const auto from_addr = reinterpret_cast<std::uintptr_t>( from );
+				const auto used_addr = reinterpret_cast<std::uintptr_t>( used );
+				const auto end_addr = reinterpret_cast<std::uintptr_t>( chunk_end );
+				const std::uintptr_t aligned_used = mclo::align_up( used_addr, std::uintptr_t{ 8 } );
+				const std::uintptr_t poison_end = aligned_used < end_addr ? aligned_used : end_addr;
+				asan_poison_memory_region( from, static_cast<std::size_t>( poison_end - from_addr ) );
+			}
+		}
+
+		void poison_from( chunk* start_chunk, std::byte* start_pos ) noexcept;
+#endif
 
 		[[nodiscard]] static chunk* allocate_chunk( const std::size_t size );
 
@@ -377,8 +427,16 @@ namespace mclo
 		}
 
 		/// @brief No-op deallocation; arena memory is reclaimed only in bulk by the @ref memory_arena.
-		void deallocate( T*, std::size_t ) noexcept
+		/// @details Under AddressSanitizer, marks the deallocated storage as poisoned to catch use-after-free before
+		/// the backing arena is reset.
+		void deallocate( [[maybe_unused]] T* const ptr, [[maybe_unused]] const std::size_t n ) noexcept
 		{
+#if MCLO_ASAN_ENABLED
+			if ( ptr && n > 0 )
+			{
+				asan_poison_memory_region( ptr, n * sizeof( T ) );
+			}
+#endif
 		}
 
 		/// @brief Returns the @ref memory_arena this allocator allocates from.

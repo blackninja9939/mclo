@@ -1,5 +1,6 @@
 #include "mclo/allocator/pool_allocator.hpp"
 
+#include "mclo/debug/asan.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/numeric/align.hpp"
 #include "mclo/numeric/pow2.hpp"
@@ -64,12 +65,19 @@ namespace mclo
 			prev = node;
 			ptr += m_chunk_size;
 		}
+
+#if MCLO_ASAN_ENABLED
+		asan_poison_memory_region( m_data, m_chunk_size * m_chunk_count );
+#endif
 	}
 
 	memory_pool::~memory_pool()
 	{
 		if ( m_data )
 		{
+#if MCLO_ASAN_ENABLED
+			asan_unpoison_memory_region( m_data, m_chunk_size * m_chunk_count );
+#endif
 			::operator delete( m_data, m_chunk_size * m_chunk_count, std::align_val_t{ m_chunk_alignment } );
 		}
 	}
@@ -89,7 +97,21 @@ namespace mclo
 			node = m_free_head;
 			if ( node )
 			{
+#if MCLO_ASAN_ENABLED
+				asan_unpoison_memory_region( node, sizeof( free_list_node ) );
+#endif
 				m_free_head = node->next;
+#if MCLO_ASAN_ENABLED
+				std::destroy_at( node );
+				if ( size == 0 )
+				{
+					asan_poison_memory_region( node, sizeof( free_list_node ) );
+				}
+				else if ( size > sizeof( free_list_node ) )
+				{
+					asan_unpoison_memory_region( node, size );
+				}
+#endif
 			}
 		}
 
@@ -98,7 +120,9 @@ namespace mclo
 			throw std::bad_alloc();
 		}
 
+#if !MCLO_ASAN_ENABLED
 		std::destroy_at( node );
+#endif
 		return static_cast<void*>( node );
 	}
 
@@ -124,10 +148,15 @@ namespace mclo
 			"Pointer does not belong to this memory_pool"
 		);
 
-		// Reconstruct the node before pushing it back to the free list
-		free_list_node* const node = std::construct_at( static_cast<free_list_node*>( ptr ) );
 		std::scoped_lock lock( m_mutex );
-		node->next = m_free_head;
+#if MCLO_ASAN_ENABLED
+		MCLO_DEBUG_ASSERT( size == 0 || !asan_address_is_poisoned( ptr ), "Double free detected in memory_pool" );
+		asan_unpoison_memory_region( ptr, sizeof( free_list_node ) );
+#endif
+		free_list_node* const node = std::construct_at( static_cast<free_list_node*>( ptr ), m_free_head );
 		m_free_head = node;
+#if MCLO_ASAN_ENABLED
+		asan_poison_memory_region( node, m_chunk_size );
+#endif
 	}
 }

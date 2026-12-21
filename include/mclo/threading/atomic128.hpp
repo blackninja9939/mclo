@@ -134,15 +134,20 @@ namespace mclo
 #elif defined( MCLO_COMPILER_GCC_COMPATIBLE ) && defined( MCLO_ARCH_X86 ) && MCLO_HAS_ATOMIC128
 		// Emit lock cmpxchg16b directly so GCC and Clang inline it on x86-64 without requiring -mcx16 globally or
 		// linking libatomic (which does not exist on Windows). lock cmpxchg16b is always a full barrier.
+		// Swap rbx via a scratch register rather than using a "b" constraint so this compiles when rbx is reserved as
+		// the base pointer (e.g. under ASan stack realignment or PIC).
 		[[nodiscard]] inline bool atomic128_compare_exchange_x64(
 			storage128* const destination, const storage128 desired, storage128& expected
 		) noexcept
 		{
 			bool succeeded;
+			std::uint64_t low = desired.m_low;
 			__asm__ __volatile__(
-				"lock cmpxchg16b %1"
-				: "=@ccz"( succeeded ), "+m"( *destination ), "+a"( expected.m_low ), "+d"( expected.m_high )
-				: "b"( desired.m_low ), "c"( desired.m_high )
+				"xchgq %%rbx, %[low]\n\t"
+				"lock cmpxchg16b (%[dst])\n\t"
+				"xchgq %%rbx, %[low]"
+				: "=@ccz"( succeeded ), "+a"( expected.m_low ), "+d"( expected.m_high ), [low] "+&r"( low )
+				: [dst] "S"( destination ), "c"( desired.m_high )
 				: "memory"
 			);
 			return succeeded;

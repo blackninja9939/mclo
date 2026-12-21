@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mclo/debug/asan.hpp"
 #include "mclo/debug/assert.hpp"
 #include "mclo/platform/warnings.hpp"
 #include "mclo/utility/synth_three_way.hpp"
@@ -122,7 +123,7 @@ namespace mclo
 			}
 			else
 			{
-				set_data(
+				adopt_external_data(
 					std::exchange( other.m_data, nullptr ),
 					std::exchange( other.m_capacity, 0 ),
 					std::exchange( other.m_size, 0 )
@@ -330,8 +331,10 @@ namespace mclo
 					*dest = *first;
 				}
 				const size_type new_size = static_cast<size_type>( std::distance( begin(), dest ) );
+				const size_type old_size = m_size;
 				std::destroy( dest, last_dest );
 				m_size = new_size;
+				annotate_contiguous_container( old_size, new_size );
 				for ( ; first != last; ++first )
 				{
 					emplace_back( *first );
@@ -416,18 +419,30 @@ namespace mclo
 					{
 						// Fill unused capacity as well
 						const size_type end_fill = amount - existing_modified;
-						std::uninitialized_fill_n( old_end, end_fill, temp );
-						m_size += end_fill;
+						{
+							asan_grow_guard guard( this, m_size + end_fill );
+							std::uninitialized_fill_n( old_end, end_fill, temp );
+							guard.release();
+							m_size += end_fill;
+						}
 
-						std::uninitialized_move( insert_pos, old_end, end() );
-						m_size += existing_modified;
+						{
+							asan_grow_guard guard( this, m_size + existing_modified );
+							std::uninitialized_move( insert_pos, old_end, end() );
+							guard.release();
+							m_size += existing_modified;
+						}
 
 						std::fill( insert_pos, old_end, temp );
 					}
 					else
 					{
-						std::uninitialized_move( old_end - amount, old_end, old_end );
-						m_size += amount;
+						{
+							asan_grow_guard guard( this, m_size + amount );
+							std::uninitialized_move( old_end - amount, old_end, old_end );
+							guard.release();
+							m_size += amount;
+						}
 
 						std::move_backward( insert_pos, old_end - amount, old_end );
 						std::fill_n( insert_pos, amount, temp );
@@ -496,6 +511,7 @@ namespace mclo
 			MCLO_DEBUG_ASSERT( !empty(), "Container is empty" );
 			std::destroy_at( end() - 1 );
 			--m_size;
+			annotate_contiguous_container( m_size + 1, m_size );
 		}
 
 		iterator erase( const_iterator pos ) noexcept( std::is_nothrow_move_assignable_v<value_type> )
@@ -507,6 +523,7 @@ namespace mclo
 			std::move( it + 1, end(), it );
 			std::destroy_at( end() - 1 );
 			--m_size;
+			annotate_contiguous_container( m_size + 1, m_size );
 			return it;
 		}
 
@@ -525,8 +542,10 @@ namespace mclo
 			{
 				const iterator new_end = std::move( last_mut, end(), first_mut );
 				const size_type new_size = static_cast<size_type>( std::distance( begin(), new_end ) );
+				const size_type old_size = m_size;
 				std::destroy( new_end, end() );
 				m_size = new_size;
+				annotate_contiguous_container( old_size, new_size );
 			}
 
 			return first_mut;
@@ -534,8 +553,10 @@ namespace mclo
 
 		void clear() noexcept
 		{
+			const size_type old_size = m_size;
 			std::destroy( begin(), end() );
 			m_size = 0;
+			annotate_contiguous_container( old_size, 0 );
 		}
 
 		void resize( const size_type amount )
@@ -605,11 +626,13 @@ namespace mclo
 			: base( nullptr, capacity )
 		{
 			this->m_data = get_first_element();
+			annotate_new_buffer();
 		}
 
 		~small_vector_base()
 		{
 			std::destroy( begin(), end() );
+			annotate_unpoison_all();
 			if ( !is_internal() )
 			{
 				raw_deallocate( this->m_data, this->m_capacity );
@@ -649,7 +672,9 @@ namespace mclo
 				}
 				else
 				{
+					asan_grow_guard guard( this, count );
 					std::uninitialized_copy_n( std::move( first ), count, begin() );
+					guard.release();
 					m_size = count;
 				}
 			}
@@ -668,13 +693,15 @@ namespace mclo
 			if ( other.is_internal() )
 			{
 				MCLO_DEBUG_ASSERT( other.m_size <= m_capacity, "Inline capacity mismatch" );
+				asan_grow_guard guard( this, other.m_size );
 				std::uninitialized_move( other.begin(), other.end(), begin() );
+				guard.release();
 				m_size = other.m_size;
 				other.clear();
 			}
 			else
 			{
-				set_data(
+				adopt_external_data(
 					std::exchange( other.m_data, nullptr ),
 					std::exchange( other.m_capacity, 0 ),
 					std::exchange( other.m_size, 0 )
@@ -715,10 +742,12 @@ namespace mclo
 			const pointer external_inline = reinterpret_cast<pointer>( external.get_first_element() );
 			std::uninitialized_move( begin(), end(), external_inline );
 			std::destroy( begin(), end() );
+			annotate_unpoison_all();
 
 			external.m_data = external.get_first_element();
 			external.m_capacity = inline_capacity;
 			external.m_size = m_size;
+			external.annotate_new_buffer();
 
 			this->m_data = heap_data;
 			this->m_capacity = heap_capacity;
@@ -784,8 +813,10 @@ namespace mclo
 			{
 				if ( vec )
 				{
+					const size_type current_size = vec->m_size;
 					std::destroy( vec->begin() + old_size, vec->end() );
 					vec->m_size = old_size;
+					vec->annotate_contiguous_container( current_size, old_size );
 				}
 			}
 
@@ -794,6 +825,84 @@ namespace mclo
 				vec = nullptr;
 			}
 		};
+
+#if MCLO_ASAN_ENABLED
+		void annotate_contiguous_container( const size_type old_size, const size_type new_size ) const noexcept
+		{
+			if ( this->m_data && this->m_capacity > 0 )
+			{
+				const std::byte* const beg = this->m_data;
+				const std::byte* const end = beg + static_cast<std::size_t>( this->m_capacity ) * sizeof( value_type );
+				asan_annotate_contiguous_container(
+					beg,
+					end,
+					beg + static_cast<std::size_t>( old_size ) * sizeof( value_type ),
+					beg + static_cast<std::size_t>( new_size ) * sizeof( value_type )
+				);
+			}
+		}
+
+		void annotate_new_buffer() const noexcept
+		{
+			annotate_contiguous_container( this->m_capacity, this->m_size );
+		}
+
+		void annotate_unpoison_all() const noexcept
+		{
+			annotate_contiguous_container( this->m_size, this->m_capacity );
+		}
+
+		struct [[nodiscard]] asan_grow_guard
+		{
+			small_vector_base* vec;
+			const size_type old_size;
+			const size_type target_size;
+
+			asan_grow_guard( small_vector_base* const v, const size_type target ) noexcept
+				: vec( v )
+				, old_size( v->m_size )
+				, target_size( target )
+			{
+				vec->annotate_contiguous_container( old_size, target_size );
+			}
+
+			~asan_grow_guard()
+			{
+				if ( vec )
+				{
+					vec->annotate_contiguous_container( target_size, old_size );
+				}
+			}
+
+			void release() noexcept
+			{
+				vec = nullptr;
+			}
+		};
+#else
+		static constexpr void annotate_contiguous_container( size_type, size_type ) noexcept
+		{
+		}
+
+		static constexpr void annotate_new_buffer() noexcept
+		{
+		}
+
+		static constexpr void annotate_unpoison_all() noexcept
+		{
+		}
+
+		struct [[nodiscard]] asan_grow_guard
+		{
+			constexpr asan_grow_guard( small_vector_base*, size_type ) noexcept
+			{
+			}
+
+			static constexpr void release() noexcept
+			{
+			}
+		};
+#endif
 
 		class [[nodiscard]] uninitialized_range_guard
 		{
@@ -1008,7 +1117,9 @@ namespace mclo
 		template <typename... Args>
 		reference emplace_back_no_allocate( Args&&... args )
 		{
+			asan_grow_guard guard( this, m_size + 1 );
 			pointer ptr = std::construct_at( end(), std::forward<Args>( args )... );
+			guard.release();
 			++m_size;
 			return *ptr;
 		}
@@ -1023,6 +1134,7 @@ namespace mclo
 				// Shrink
 				std::destroy( begin() + amount, end() );
 				m_size = amount;
+				annotate_contiguous_container( old_size, amount );
 			}
 			else if ( amount > old_size )
 			{
@@ -1035,6 +1147,7 @@ namespace mclo
 
 				const size_type amount_to_add = amount - old_size;
 
+				asan_grow_guard guard( this, amount );
 				if constexpr ( std::is_same_v<U, detail::value_initialize_tag> )
 				{
 					std::uninitialized_value_construct_n( end(), amount_to_add );
@@ -1043,6 +1156,7 @@ namespace mclo
 				{
 					std::uninitialized_fill_n( end(), amount_to_add, value );
 				}
+				guard.release();
 
 				m_size = amount;
 			}
@@ -1076,8 +1190,12 @@ namespace mclo
 			)
 			{
 				// Finish potentially throwing conversions before displacing any existing elements.
-				std::uninitialized_copy_n( std::move( first ), count, old_end );
-				m_size += count;
+				{
+					asan_grow_guard guard( this, m_size + count );
+					std::uninitialized_copy_n( std::move( first ), count, old_end );
+					guard.release();
+					m_size += count;
+				}
 				std::rotate( insert_pos, old_end, end() );
 			}
 			else
@@ -1087,8 +1205,12 @@ namespace mclo
 				if ( count < existing_modified )
 				{
 					// Assign over existing elements without leaving uninitialized holes on throw
-					std::uninitialized_move( old_end - count, old_end, old_end );
-					m_size += count;
+					{
+						asan_grow_guard guard( this, m_size + count );
+						std::uninitialized_move( old_end - count, old_end, old_end );
+						guard.release();
+						m_size += count;
+					}
 
 					std::move_backward( insert_pos, old_end - count, old_end );
 				}
@@ -1099,11 +1221,19 @@ namespace mclo
 					std::advance( mid, existing_modified );
 
 					const size_type suffix_count = count - existing_modified;
-					std::uninitialized_copy_n( std::move( mid ), suffix_count, old_end );
-					m_size += suffix_count;
+					{
+						asan_grow_guard guard( this, m_size + suffix_count );
+						std::uninitialized_copy_n( std::move( mid ), suffix_count, old_end );
+						guard.release();
+						m_size += suffix_count;
+					}
 
-					std::uninitialized_move( insert_pos, old_end, insert_pos + count );
-					m_size += existing_modified;
+					{
+						asan_grow_guard guard( this, m_size + existing_modified );
+						std::uninitialized_move( insert_pos, old_end, insert_pos + count );
+						guard.release();
+						m_size += existing_modified;
+					}
 				}
 
 				const size_type prefix_count = std::min( count, existing_modified );
@@ -1140,14 +1270,18 @@ namespace mclo
 			if ( count > m_size )
 			{
 				initialized_func( begin(), m_size );
+				asan_grow_guard guard( this, count );
 				uninitialized_func( end(), count - m_size );
+				guard.release();
 				m_size = count;
 				return;
 			}
 
+			const size_type old_size = m_size;
 			const pointer new_end = initialized_func( begin(), count );
 			std::destroy( new_end, end() );
 			m_size = count;
+			annotate_contiguous_container( old_size, count );
 		}
 
 		void swap_with_larger( small_vector_base& larger )
@@ -1157,11 +1291,32 @@ namespace mclo
 			std::swap_ranges( begin(), begin() + overlap_size, larger.begin() );
 
 			const auto larger_remainder_start = larger.begin() + overlap_size;
-			std::uninitialized_move( larger_remainder_start, larger.end(), end() );
-			m_size = larger.m_size;
+			{
+				asan_grow_guard guard( this, larger.m_size );
+				std::uninitialized_move( larger_remainder_start, larger.end(), end() );
+				guard.release();
+				m_size = larger.m_size;
+			}
 
+			const size_type old_larger_size = larger.m_size;
 			std::destroy( larger_remainder_start, larger.end() );
 			larger.m_size = overlap_size;
+			larger.annotate_contiguous_container( old_larger_size, overlap_size );
+		}
+
+		void adopt_external_data(
+			std::byte* const external_data, const size_type external_capacity, const size_type external_size
+		) noexcept
+		{
+			std::destroy( begin(), end() );
+			annotate_unpoison_all();
+			if ( !is_internal() )
+			{
+				raw_deallocate( this->m_data, this->m_capacity );
+			}
+			this->m_data = external_data;
+			this->m_capacity = external_capacity;
+			this->m_size = external_size;
 		}
 
 		// When T is std::byte, pointer is already std::byte* and this overload would be identical to the one below,
@@ -1174,14 +1329,8 @@ namespace mclo
 
 		void set_data( std::byte* const new_data, const size_type new_capacity, const size_type new_size ) noexcept
 		{
-			std::destroy( begin(), end() );
-			if ( !is_internal() )
-			{
-				raw_deallocate( this->m_data, this->m_capacity );
-			}
-			this->m_data = new_data;
-			this->m_capacity = new_capacity;
-			this->m_size = new_size;
+			adopt_external_data( new_data, new_capacity, new_size );
+			annotate_new_buffer();
 		}
 
 		[[nodiscard]] static consteval std::size_t inline_offset() noexcept

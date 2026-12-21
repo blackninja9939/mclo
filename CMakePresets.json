@@ -62,6 +62,16 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
+      "name": "msvc-asan",
+      "displayName": "MSVC ASan",
+      "description": "MSVC RelWithDebInfo build with AddressSanitizer enabled",
+      "inherits": "msvc-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ENABLE_ASAN": "ON"
+      }
+    },
+    {
       "name": "clang-debug",
       "displayName": "Clang Debug",
       "description": "Clang debug build",
@@ -81,15 +91,27 @@
       "description": "Clang optimised build with debug symbols",
       "inherits": "clang-base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    },
+    {
+      "name": "clang-asan",
+      "displayName": "Clang ASan",
+      "description": "Clang RelWithDebInfo build with AddressSanitizer enabled",
+      "inherits": "clang-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ENABLE_ASAN": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug" },
     { "name": "msvc-release", "configurePreset": "msvc-release" },
     { "name": "msvc-relwithdebinfo", "configurePreset": "msvc-relwithdebinfo" },
+    { "name": "msvc-asan", "configurePreset": "msvc-asan" },
     { "name": "clang-debug", "configurePreset": "clang-debug" },
     { "name": "clang-release", "configurePreset": "clang-release" },
-    { "name": "clang-relwithdebinfo", "configurePreset": "clang-relwithdebinfo" }
+    { "name": "clang-relwithdebinfo", "configurePreset": "clang-relwithdebinfo" },
+    { "name": "clang-asan", "configurePreset": "clang-asan" }
   ],
   "testPresets": [
     {
@@ -108,6 +130,11 @@
       "output": { "outputOnFailure": true }
     },
     {
+      "name": "msvc-asan",
+      "configurePreset": "msvc-asan",
+      "output": { "outputOnFailure": true }
+    },
+    {
       "name": "clang-debug",
       "configurePreset": "clang-debug",
       "output": { "outputOnFailure": true }
@@ -120,6 +147,11 @@
     {
       "name": "clang-relwithdebinfo",
       "configurePreset": "clang-relwithdebinfo",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "clang-asan",
+      "configurePreset": "clang-asan",
       "output": { "outputOnFailure": true }
     }
   ]

@@ -3,6 +3,7 @@
 #include "test_alignment.hpp"
 
 #include "mclo/allocator/arena_allocator.hpp"
+#include "mclo/debug/asan.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -578,3 +579,115 @@ TEST_CASE( "std::list with arena_allocator, emplace_back, allocates nodes from a
 	CHECK( list.front() == "hello" );
 	CHECK( list.back() == "arena" );
 }
+
+#if MCLO_ASAN_ENABLED
+TEST_CASE(
+	"memory_arena under ASan, allocate with alignment padding, unpoisons allocation and leaves padding and tail "
+	"poisoned",
+	"[allocator][arena_allocator][asan]"
+)
+{
+	mclo::memory_arena arena( 128 );
+
+	// Start 32-byte aligned so a 16-byte allocation guarantees 16 bytes of padding before the next 32-byte allocation.
+	auto* const a = static_cast<std::byte*>( arena.allocate( 16, 32 ) );
+	REQUIRE( a != nullptr );
+	auto* const b = static_cast<std::byte*>( arena.allocate( 16, 32 ) );
+	REQUIRE( b != nullptr );
+
+	CHECK( b == a + 32 );
+	CHECK( mclo::asan_region_is_poisoned( a, 16 ) == nullptr );
+	CHECK( mclo::asan_address_is_poisoned( a + 16 ) );
+	CHECK( mclo::asan_region_is_poisoned( b, 16 ) == nullptr );
+	CHECK( mclo::asan_address_is_poisoned( b + 16 ) );
+}
+
+TEST_CASE(
+	"memory_arena under ASan, try_resize_in_place, updates poisoned region for grow and shrink",
+	"[allocator][arena_allocator][asan]"
+)
+{
+	mclo::memory_arena arena( 128 );
+	auto* const first = static_cast<std::byte*>( arena.allocate( 32, 8 ) );
+	REQUIRE( first != nullptr );
+
+	SECTION( "grow at tip unpoisons expanded bytes and leaves remainder poisoned" )
+	{
+		CHECK( arena.try_resize_in_place( first, 32, 48 ) );
+
+		CHECK( mclo::asan_region_is_poisoned( first, 48 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( first + 48 ) );
+	}
+
+	SECTION( "shrink at tip poisons reclaimed tail" )
+	{
+		CHECK( arena.try_resize_in_place( first, 32, 16 ) );
+
+		CHECK( mclo::asan_region_is_poisoned( first, 16 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( first + 16 ) );
+	}
+
+	SECTION( "shrink away from tip poisons shrunk tail without affecting later allocation" )
+	{
+		auto* const second = static_cast<std::byte*>( arena.allocate( 16, 8 ) );
+		REQUIRE( second != nullptr );
+
+		CHECK( arena.try_resize_in_place( first, 32, 16 ) );
+
+		CHECK( mclo::asan_region_is_poisoned( first, 16 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( first + 16 ) );
+		CHECK( mclo::asan_region_is_poisoned( second, 16 ) == nullptr );
+	}
+}
+
+TEST_CASE(
+	"memory_arena under ASan, reset_to_mark and reset, poison reclaimed allocations across chunks",
+	"[allocator][arena_allocator][asan]"
+)
+{
+	mclo::memory_arena arena( 128 );
+	auto* const kept = static_cast<std::byte*>( arena.allocate( 16, 8 ) );
+	REQUIRE( kept != nullptr );
+
+	const auto saved = arena.save_mark();
+	auto* const scratch_same = static_cast<std::byte*>( arena.allocate( 16, 8 ) );
+	auto* const scratch_next = static_cast<std::byte*>( arena.allocate( 256, 8 ) );
+	REQUIRE( scratch_same != nullptr );
+	REQUIRE( scratch_next != nullptr );
+
+	SECTION( "reset_to_mark poisons allocations after mark and preserves earlier ones" )
+	{
+		arena.reset_to_mark( saved );
+
+		CHECK( mclo::asan_region_is_poisoned( kept, 16 ) == nullptr );
+		CHECK( mclo::asan_address_is_poisoned( scratch_same ) );
+		CHECK( mclo::asan_address_is_poisoned( scratch_next ) );
+	}
+
+	SECTION( "reset poisons all previously allocated memory" )
+	{
+		arena.reset();
+
+		CHECK( mclo::asan_address_is_poisoned( kept ) );
+		CHECK( mclo::asan_address_is_poisoned( scratch_same ) );
+		CHECK( mclo::asan_address_is_poisoned( scratch_next ) );
+	}
+}
+
+TEST_CASE(
+	"arena_allocator under ASan, deallocate, poisons deallocated block before arena reset",
+	"[allocator][arena_allocator][asan]"
+)
+{
+	mclo::memory_arena arena( 128 );
+	mclo::arena_allocator<std::uint64_t> allocator( arena );
+	std::uint64_t* const ptr = allocator.allocate( 4 );
+	REQUIRE( ptr != nullptr );
+	CHECK( mclo::asan_region_is_poisoned( ptr, 4 * sizeof( std::uint64_t ) ) == nullptr );
+
+	allocator.deallocate( ptr, 4 );
+
+	CHECK( mclo::asan_address_is_poisoned( ptr ) );
+	CHECK( mclo::asan_address_is_poisoned( ptr + 3 ) );
+}
+#endif
