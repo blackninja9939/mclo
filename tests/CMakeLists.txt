@@ -95,6 +95,8 @@ add_executable( tests
 	"function_ref_tests.cpp"
 	"bind_tests.cpp"
 	"move_only_function_tests.cpp"
+	"virtual_memory_tests.cpp"
+	"virtual_vector_tests.cpp"
 )
 
 target_compile_definitions( 

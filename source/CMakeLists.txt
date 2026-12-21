@@ -12,6 +12,7 @@ add_library( ${LIBRARY_TARGET_NAME}
     "string/wide_convert.cpp"
     "memory/memzero_secure.cpp"
     "memory/page_size.cpp"
+    "memory/virtual_memory.cpp"
     "random/chacha.cpp"
     "threading/mutex.cpp"
     "threading/adaptive_waiter.cpp"
