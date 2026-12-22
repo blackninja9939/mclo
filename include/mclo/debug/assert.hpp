@@ -11,7 +11,6 @@
 #include "mclo/debug/unreachable.hpp"
 #include "mclo/platform/compiler_detection.hpp"
 #include "mclo/platform/pretty_function.hpp"
-#include "mclo/platform/warnings.hpp"
 
 #include <concepts>
 #include <cstddef>
@@ -221,9 +220,7 @@ namespace mclo::detail
 #define MCLO_DETAIL_ASSUME( EXPR, ... )                                                                                \
 	do                                                                                                                 \
 	{                                                                                                                  \
-		MCLO_DISABLE_WARNINGS( MCLO_WARNING_IGNORED_ASSUME )                                                           \
 		MCLO_DETAIL_ASSUME_HINT( EXPR );                                                                               \
-		MCLO_RESTORE_WARNINGS                                                                                          \
 	}                                                                                                                  \
 	while ( 0 )
 #else

@@ -183,7 +183,7 @@ namespace mclo
 		[[nodiscard]] decltype( auto ) pick( Rng&& rng )
 		{
 			const auto size = std::ranges::distance( rng );
-			MCLO_DEBUG_ASSERT( size != 0, "Range must not be empty" );
+			MCLO_ASSUME( size != 0, "Range must not be empty" );
 			return *pick_it_size_checked( std::forward<Rng>( rng ), size );
 		}
 

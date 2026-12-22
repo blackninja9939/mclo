@@ -15,7 +15,9 @@ namespace mclo
 	template <std::unsigned_integral T>
 	[[nodiscard]] constexpr T align_down( const T value, const T align ) noexcept
 	{
-		MCLO_DEBUG_ASSERT( is_pow2( align ), "Alignment must be a power of 2" );
+		MCLO_ASSUME(
+			align != T{ 0 } && ( align & static_cast<T>( align - T{ 1 } ) ) == T{ 0 }, "Alignment must be a power of 2"
+		);
 		return static_cast<T>( value & ~static_cast<T>( align - T{ 1 } ) );
 	}
 
@@ -28,7 +30,9 @@ namespace mclo
 	template <std::unsigned_integral T>
 	[[nodiscard]] constexpr T align_up( const T value, const T align ) noexcept
 	{
-		MCLO_DEBUG_ASSERT( is_pow2( align ), "Alignment must be a power of 2" );
+		MCLO_ASSUME(
+			align != T{ 0 } && ( align & static_cast<T>( align - T{ 1 } ) ) == T{ 0 }, "Alignment must be a power of 2"
+		);
 		MCLO_DEBUG_ASSERT(
 			value <= static_cast<T>( std::numeric_limits<T>::max() - static_cast<T>( align - T{ 1 } ) ),
 			"align_up overflow"
@@ -45,7 +49,9 @@ namespace mclo
 	template <std::unsigned_integral T>
 	[[nodiscard]] constexpr bool is_aligned( const T value, const T align ) noexcept
 	{
-		MCLO_DEBUG_ASSERT( is_pow2( align ), "Alignment must be a power of 2" );
+		MCLO_ASSUME(
+			align != T{ 0 } && ( align & static_cast<T>( align - T{ 1 } ) ) == T{ 0 }, "Alignment must be a power of 2"
+		);
 		return modulo_pow2( value, align ) == 0;
 	}
 }

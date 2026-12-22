@@ -103,7 +103,8 @@ namespace mclo::detail
 		/// @return The value of the virtual integer
 		[[nodiscard]] constexpr value_type get( const size_type index ) const noexcept
 		{
-			MCLO_DEBUG_ASSERT( index < size(), "Index out of range" );
+			const size_type count = size();
+			MCLO_ASSUME( index < count, "Index out of range" );
 
 			const std::size_t bit_offset = index * bit_width;
 
@@ -136,7 +137,8 @@ namespace mclo::detail
 		/// @param value Value to set, only the lowest BitWidth bits are used
 		constexpr void set( const size_type index, const value_type value ) noexcept
 		{
-			MCLO_DEBUG_ASSERT( index < size(), "Index out of range" );
+			const size_type count = size();
+			MCLO_ASSUME( index < count, "Index out of range" );
 
 			const auto uvalue = static_cast<underlying_type>( value & mask );
 			const std::size_t bit_offset = index * bit_width;
@@ -172,7 +174,8 @@ namespace mclo::detail
 		/// @return The previous value at the given index
 		[[nodiscard]] constexpr value_type exchange( const size_type index, const value_type value ) noexcept
 		{
-			MCLO_DEBUG_ASSERT( index < size(), "Index out of range" );
+			const size_type count = size();
+			MCLO_ASSUME( index < count, "Index out of range" );
 
 			const auto uvalue = static_cast<underlying_type>( value & mask );
 			const std::size_t bit_offset = index * bit_width;

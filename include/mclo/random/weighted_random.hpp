@@ -43,7 +43,8 @@ namespace mclo
 
 		auto it = std::ranges::begin( rng );
 		const auto end = std::ranges::end( rng );
-		MCLO_DEBUG_ASSERT( it != end, "Range must not be empty" );
+		const bool not_empty = it != end;
+		MCLO_ASSUME( not_empty, "Range must not be empty" );
 
 		using dist_param_t = std::conditional_t<
 			( sizeof( WeightType ) < sizeof( short ) ),
@@ -93,7 +94,8 @@ namespace mclo
 	{
 		auto it = std::ranges::begin( rng );
 		const auto end = std::ranges::end( rng );
-		MCLO_DEBUG_ASSERT( it != end, "Range must not be empty" );
+		const bool not_empty = it != end;
+		MCLO_ASSUME( not_empty, "Range must not be empty" );
 
 		WeightType total = 0;
 		for ( ; it != end; ++it )

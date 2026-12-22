@@ -1,4 +1,5 @@
 #include "mclo/debug/assert.hpp"
+#include "mclo/platform/warnings.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -59,6 +60,8 @@ TEST_CASE( "explicit boolean condition with deleted negation, check assertions, 
 
 	MCLO_ASSERT( value );
 	MCLO_DEBUG_ASSERT( value );
+	MCLO_DISABLE_WARNINGS( MCLO_WARNING_IGNORED_ASSUME )
 	MCLO_ASSUME( value );
+	MCLO_RESTORE_WARNINGS
 	SUCCEED();
 }

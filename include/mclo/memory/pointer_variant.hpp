@@ -89,7 +89,9 @@ namespace mclo
 		/// @brief Returns the index of the currently active alternative.
 		[[nodiscard]] constexpr std::size_t index() const noexcept
 		{
-			return m_ptr.tag();
+			const std::size_t idx = m_ptr.tag();
+			MCLO_ASSUME( idx < size, "Active alternative index out of range" );
+			return idx;
 		}
 
 		/// @brief Returns true if @p T is the currently active alternative.

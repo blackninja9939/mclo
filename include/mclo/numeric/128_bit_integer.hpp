@@ -990,8 +990,6 @@ namespace mclo
 		/// @pre @p rhs must not be zero.
 		[[nodiscard]] friend constexpr uint128_t operator/( const uint128_t lhs, const uint128_t rhs ) noexcept
 		{
-			const bool nonzero = static_cast<bool>( rhs );
-			MCLO_ASSUME( nonzero, "Division by zero" );
 #if MCLO_DETAIL_HAS_FULL_NATIVE_INT128
 			return uint128_t( native_tag{}, lhs.m_value / rhs.m_value );
 #else
@@ -1003,8 +1001,6 @@ namespace mclo
 		/// @pre @p rhs must not be zero.
 		[[nodiscard]] friend constexpr uint128_t operator%( const uint128_t lhs, const uint128_t rhs ) noexcept
 		{
-			const bool nonzero = static_cast<bool>( rhs );
-			MCLO_ASSUME( nonzero, "Division by zero" );
 #if MCLO_DETAIL_HAS_FULL_NATIVE_INT128
 			return uint128_t( native_tag{}, lhs.m_value % rhs.m_value );
 #else
@@ -1482,7 +1478,7 @@ namespace mclo
 #else
 			const auto lhs_raw = lhs.to_soft();
 			const auto rhs_raw = rhs.to_soft();
-			MCLO_ASSUME(
+			MCLO_DEBUG_ASSERT(
 				detail::soft_u128::mul_signed_fits( lhs_raw, rhs_raw ), "Signed 128-bit multiplication overflow"
 			);
 			return int128_t( detail::soft_u128::mul( lhs_raw, rhs_raw ) );
