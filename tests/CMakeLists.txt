@@ -63,6 +63,7 @@ add_executable( tests
 	"overflowing_math_tests.cpp"
 	"saturated_math_tests.cpp"
 	"normalized_float_tests.cpp"
+	"float16_tests.cpp"
 	"128_bit_integer_tests.cpp"
 	"fixed_point_tests.cpp"
 	"type_id_set_tests.cpp"
