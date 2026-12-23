@@ -99,6 +99,9 @@ add_executable( tests
 	"move_only_function_tests.cpp"
 	"virtual_memory_tests.cpp"
 	"virtual_vector_tests.cpp"
+	"graph_tests.cpp"
+	"static_graph_tests.cpp"
+	"pipeable_tests.cpp"
 )
 
 target_compile_definitions( 

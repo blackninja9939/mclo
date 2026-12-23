@@ -567,4 +567,245 @@
 			<Item Name="[value]">value</Item>
 		</Expand>
 	</Type>
+
+	<Type Name="mclo::detail::directed_node_meta&lt;*&gt;">
+		<DisplayString>{{ out={out_degree}, in={in_degree} }}</DisplayString>
+	</Type>
+
+	<Type Name="mclo::detail::undirected_node_meta&lt;*&gt;">
+		<DisplayString>{{ degree={degree} }}</DisplayString>
+	</Type>
+
+	<Type Name="mclo::detail::directed_edge_meta&lt;*&gt;">
+		<DisplayString>{{ {source} -&gt; {target} }}</DisplayString>
+	</Type>
+
+	<Type Name="mclo::detail::undirected_edge_meta&lt;*&gt;">
+		<DisplayString>{{ {u} -- {v} }}</DisplayString>
+	</Type>
+
+	<Type Name="mclo::detail::graph_payload_storage&lt;void,*&gt;" Priority="High">
+		<DisplayString>{{ void }}</DisplayString>
+	</Type>
+
+	<Type Name="mclo::detail::graph_payload_storage&lt;*,*&gt;">
+		<DisplayString>{{ size={data.size()} }}</DisplayString>
+		<Expand>
+			<ExpandedItem>data</ExpandedItem>
+		</Expand>
+	</Type>
+
+	<Type Name="mclo::basic_graph&lt;*&gt;">
+		<DisplayString>{{ nodes={m_nodes.size()}, edges={m_edges.size()} }}</DisplayString>
+		<Expand>
+			<Item Name="[node_count]" ExcludeView="simple">m_nodes.size()</Item>
+			<Item Name="[edge_count]" ExcludeView="simple">m_edges.size()</Item>
+			<Synthetic Name="[nodes]">
+				<DisplayString>{{ count={m_nodes.size()} }}</DisplayString>
+				<Expand>
+					<CustomListItems Optional="true" Condition="has_node_data">
+						<Variable Name="i" InitialValue="(size_t)0"/>
+						<Size>m_nodes.size()</Size>
+						<Loop Condition="i &lt; m_nodes.size()">
+							<Item Name="n{i}">m_node_data.data[i]</Item>
+							<Exec>i++</Exec>
+						</Loop>
+					</CustomListItems>
+					<CustomListItems Condition="!has_node_data">
+						<Variable Name="i" InitialValue="(size_t)0"/>
+						<Size>m_nodes.size()</Size>
+						<Loop Condition="i &lt; m_nodes.size()">
+							<Item Name="n{i}">m_nodes[i]</Item>
+							<Exec>i++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Synthetic Name="[adjacency]" Condition="is_directed">
+				<DisplayString>{{ directed edges={m_edges.size()} }}</DisplayString>
+				<Expand>
+					<CustomListItems Optional="true" Condition="has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="e" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_nodes.size()">
+							<Exec>e = m_nodes[u].first_out</Exec>
+							<Loop Condition="e != invalid_index">
+								<Item Name="n{u} -&gt; n{m_edges[e].target}">m_edge_data.data[e]</Item>
+								<Exec>e = m_edges[e].next_out</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+					<CustomListItems Optional="true" Condition="!has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="e" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_nodes.size()">
+							<Exec>e = m_nodes[u].first_out</Exec>
+							<Loop Condition="e != invalid_index">
+								<Item Name="n{u} -&gt; n{m_edges[e].target}">m_edges[e]</Item>
+								<Exec>e = m_edges[e].next_out</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Synthetic Name="[adjacency]" Condition="!is_directed">
+				<DisplayString>{{ undirected edges={m_edges.size()} }}</DisplayString>
+				<Expand>
+					<CustomListItems Optional="true" Condition="has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="e" InitialValue="(size_t)0"/>
+						<Variable Name="other" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_nodes.size()">
+							<Exec>e = m_nodes[u].first_edge</Exec>
+							<Loop Condition="e != invalid_index">
+								<Exec>other = (m_edges[e].u == u) ? m_edges[e].v : m_edges[e].u</Exec>
+								<Item Name="n{u} -- n{other}">m_edge_data.data[e]</Item>
+								<Exec>e = (m_edges[e].u == u) ? m_edges[e].next_u : m_edges[e].next_v</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+					<CustomListItems Optional="true" Condition="!has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="e" InitialValue="(size_t)0"/>
+						<Variable Name="other" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_nodes.size()">
+							<Exec>e = m_nodes[u].first_edge</Exec>
+							<Loop Condition="e != invalid_index">
+								<Exec>other = (m_edges[e].u == u) ? m_edges[e].v : m_edges[e].u</Exec>
+								<Item Name="n{u} -- n{other}">m_edges[e]</Item>
+								<Exec>e = (m_edges[e].u == u) ? m_edges[e].next_u : m_edges[e].next_v</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Synthetic Optional="true" Name="[topological_order]" Condition="is_acyclic">
+				<DisplayString>{{ count={m_nodes.size()} }}</DisplayString>
+				<Expand>
+					<CustomListItems Optional="true" Condition="has_node_data">
+						<Variable Name="p" InitialValue="(size_t)0"/>
+						<Variable Name="n" InitialValue="(size_t)0"/>
+						<Loop Condition="p &lt; m_topological_order.nodes.size()">
+							<Exec>n = m_topological_order.nodes[p]</Exec>
+							<If Condition="n != invalid_index">
+								<Item Name="n{n}">m_node_data.data[n]</Item>
+							</If>
+							<Exec>p++</Exec>
+						</Loop>
+					</CustomListItems>
+					<CustomListItems Optional="true" Condition="!has_node_data">
+						<Variable Name="p" InitialValue="(size_t)0"/>
+						<Variable Name="n" InitialValue="(size_t)0"/>
+						<Loop Condition="p &lt; m_topological_order.nodes.size()">
+							<Exec>n = m_topological_order.nodes[p]</Exec>
+							<If Condition="n != invalid_index">
+								<Item Name="n{n}">m_nodes[n]</Item>
+							</If>
+							<Exec>p++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Item Name="[edges]">m_edges</Item>
+			<Item Optional="true" Name="[edge_data]">m_edge_data.data</Item>
+		</Expand>
+	</Type>
+
+	<Type Name="mclo::static_graph_handle&lt;*,*&gt;">
+		<DisplayString Condition="index == invalid_value">{{ null }}</DisplayString>
+		<DisplayString>{{ index={index} }}</DisplayString>
+	</Type>
+
+	<Type Name="mclo::basic_static_graph&lt;*&gt;">
+		<DisplayString>{{ nodes={m_node_count}, edges={m_edge_count} }}</DisplayString>
+		<Expand>
+			<Item Name="[node_count]" ExcludeView="simple">m_node_count</Item>
+			<Item Name="[edge_count]" ExcludeView="simple">m_edge_count</Item>
+			<Synthetic Name="[nodes]" Optional="true" Condition="has_node_data">
+				<DisplayString>{{ count={m_node_count} }}</DisplayString>
+				<Expand>
+					<CustomListItems>
+						<Variable Name="i" InitialValue="(size_t)0"/>
+						<Size>m_node_count</Size>
+						<Loop Condition="i &lt; m_node_count">
+							<Item Name="n{i}">m_node_data.data[i]</Item>
+							<Exec>i++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Synthetic Name="[adjacency]" Condition="is_directed">
+				<DisplayString>{{ directed edges={m_edge_count} }}</DisplayString>
+				<Expand>
+					<CustomListItems Optional="true" Condition="has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="e" InitialValue="(size_t)0"/>
+						<Variable Name="stop" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_node_count">
+							<Exec>e = m_offsets[u]</Exec>
+							<Exec>stop = m_offsets[u + 1]</Exec>
+							<Loop Condition="e &lt; stop">
+								<Item Name="n{u} -&gt; n{m_targets[e].index}">m_edge_data.data[e]</Item>
+								<Exec>e++</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+					<CustomListItems Optional="true" Condition="!has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="e" InitialValue="(size_t)0"/>
+						<Variable Name="stop" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_node_count">
+							<Exec>e = m_offsets[u]</Exec>
+							<Exec>stop = m_offsets[u + 1]</Exec>
+							<Loop Condition="e &lt; stop">
+								<Item Name="n{u} -&gt; n{m_targets[e].index}">m_targets[e]</Item>
+								<Exec>e++</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Synthetic Name="[adjacency]" Condition="!is_directed">
+				<DisplayString>{{ undirected edges={m_edge_count} }}</DisplayString>
+				<Expand>
+					<CustomListItems Optional="true" Condition="has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="p" InitialValue="(size_t)0"/>
+						<Variable Name="stop" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_node_count">
+							<Exec>p = m_offsets[u]</Exec>
+							<Exec>stop = m_offsets[u + 1]</Exec>
+							<Loop Condition="p &lt; stop">
+								<Item Name="n{u} -- n{m_targets[p].index}">m_edge_data.data[m_undirected.half_edge_ids[p].index]</Item>
+								<Exec>p++</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+					<CustomListItems Optional="true" Condition="!has_edge_data">
+						<Variable Name="u" InitialValue="(size_t)0"/>
+						<Variable Name="p" InitialValue="(size_t)0"/>
+						<Variable Name="stop" InitialValue="(size_t)0"/>
+						<Loop Condition="u &lt; m_node_count">
+							<Exec>p = m_offsets[u]</Exec>
+							<Exec>stop = m_offsets[u + 1]</Exec>
+							<Loop Condition="p &lt; stop">
+								<Item Name="n{u} -- n{m_targets[p].index}">m_targets[p]</Item>
+								<Exec>p++</Exec>
+							</Loop>
+							<Exec>u++</Exec>
+						</Loop>
+					</CustomListItems>
+				</Expand>
+			</Synthetic>
+			<Item Optional="true" Name="[level_offsets]" Condition="is_acyclic">m_levels.offsets</Item>
+			<Item Optional="true" Name="[edge_data]">m_edge_data.data</Item>
+		</Expand>
+	</Type>
 </AutoVisualizer>
